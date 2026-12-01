@@ -48,6 +48,7 @@ Route::prefix('v1')->group(function () {
         Route::post('job-orders/{jobOrder}/cancel', [JobOrderController::class, 'cancel']);
         Route::get('job-orders/{jobOrder}/items', [JobOrderItemController::class, 'index']);
         Route::post('job-orders/{jobOrder}/items', [JobOrderItemController::class, 'store']);
+        Route::patch('job-orders/items/{itemId}', [JobOrderItemController::class, 'update']);
         Route::delete('job-orders/items/{itemId}', [JobOrderItemController::class, 'destroy']);
         Route::apiResource('suppliers', \App\Http\Controllers\API\V1\SupplierController::class);
 

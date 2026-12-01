@@ -254,9 +254,13 @@ class UserController extends Controller
 
     public function destroy(Request $request, $id)
     {
+        if (!$request->user()?->hasPermission('users.delete')) {
+            return response()->json(['message' => 'You do not have permission to delete users.'], 403);
+        }
+
         $user = User::findOrFail($id);
 
-        if ($user->id === $request->user()?->id) {
+        if ((int) $user->id === (int) $request->user()?->id) {
             return response()->json(['message' => 'Cannot delete your own account.'], 400);
         }
 
@@ -267,20 +271,25 @@ class UserController extends Controller
             }
         }
 
+        $user->tokens()->delete();
         $user->roles()->detach();
         $user->delete();
 
-        AuditLog::create([
-            'user_id' => $request->user()?->id,
-            'user_name' => $request->user()?->name ?? 'System',
-            'user_email' => $request->user()?->email,
-            'action' => 'delete',
-            'module' => 'users',
-            'record_id' => $id,
-            'description' => "Deleted user \"{$user->name}\" ({$user->email})",
-            'ip_address' => $request->ip(),
-            'created_at' => now(),
-        ]);
+        try {
+            AuditLog::create([
+                'user_id' => $request->user()?->id,
+                'user_name' => $request->user()?->name ?? 'System',
+                'user_email' => $request->user()?->email,
+                'action' => 'delete',
+                'module' => 'users',
+                'record_id' => (string) $id,
+                'description' => "Deleted user \"{$user->name}\" ({$user->email})",
+                'ip_address' => $request->ip(),
+                'created_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            // Non-fatal: do not block user deletion if audit logging fails
+        }
 
         return response()->json(null, 204);
     }

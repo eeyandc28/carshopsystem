@@ -26,6 +26,18 @@ import {
     LockClosedIcon
 } from '@heroicons/react/24/outline';
 
+const CONDITION_OPTIONS = [
+    'Good',
+    'Fair',
+    'Worn',
+    'Damaged',
+    'For Replacement',
+    'Needs Repair',
+    'Urgent',
+    'New',
+    'Used'
+];
+
 const statusSteps = [
     { id: 'pending', label: 'Pending' },
     { id: 'diagnosing', label: 'Diagnosing' },
@@ -56,9 +68,11 @@ const JobOrderDetails = () => {
         inventory_id: '',
         service_id: '',
         description: '',
+        condition: '',
         quantity: 1,
         unit_price: 0
     });
+    const [savingConditionId, setSavingConditionId] = useState(null);
     const [descSearch, setDescSearch] = useState('');
     const [isDescOpen, setIsDescOpen] = useState(false);
     const [selectedServiceInclusions, setSelectedServiceInclusions] = useState([]);
@@ -218,6 +232,7 @@ const JobOrderDetails = () => {
                 inventory_id: '',
                 service_id: '',
                 description: '',
+                condition: '',
                 quantity: 1,
                 unit_price: 0
             });
@@ -231,6 +246,28 @@ const JobOrderDetails = () => {
             alert('Failed to add item');
         } finally {
             setUpdating(false);
+        }
+    };
+
+    const saveItemCondition = async (item, value) => {
+        const trimmed = (value || '').trim();
+        const prevValue = item.condition || null;
+        if (trimmed === (prevValue || '').trim()) return;
+
+        // Optimistically update UI immediately
+        setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, condition: trimmed || null } : i));
+        setSavingConditionId(item.id);
+        try {
+            const res = await api.patch(`/job-orders/items/${item.id}`, { condition: trimmed || null });
+            const updated = res.data?.data;
+            setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, condition: updated ? updated.condition : (trimmed || null) } : i));
+        } catch (error) {
+            console.error('Failed to update item condition', error);
+            // Revert on failure
+            setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, condition: prevValue } : i));
+            alert(error.response?.data?.message || 'Failed to save condition');
+        } finally {
+            setSavingConditionId(null);
         }
     };
 
@@ -618,6 +655,19 @@ const JobOrderDetails = () => {
         }, 200);
     };
 
+    const escapeHtml = (str) =>
+        String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    const renderRecommendationHtml = () => {
+        if (!order?.recommendation || !String(order.recommendation).trim()) return '';
+        return `
+            <div class="banner-box" style="background: #fffbeb; border: 1px solid #fcd34d; margin: 14px 0;">
+                <p style="margin: 0 0 4px 0; font-size: 10px; font-weight: 800; color: #92400e; text-transform: uppercase; letter-spacing: 0.5px;">Recommendation</p>
+                <p style="margin: 0; font-size: 11px; color: #1e293b; white-space: pre-wrap;">${escapeHtml(order.recommendation)}</p>
+            </div>
+        `;
+    };
+
     const generateInvoice = () => {
         const now = new Date().toLocaleDateString();
         const invNum = `INV-${(order.order_number || '').split('-')[1] || order.order_number}`;
@@ -751,6 +801,8 @@ const JobOrderDetails = () => {
             </div>
             ` : ''}
 
+            ${renderRecommendationHtml()}
+
             <div class="signatures">
                 <div class="signature-box">Service Advisor Signature</div>
                 <div class="signature-box">Customer Conforme / Signature</div>
@@ -775,7 +827,7 @@ const JobOrderDetails = () => {
         const finalTotal = calculatedItemsTotal;
 
         let tempRowCount = 0;
-        const rows = orderItems.length > 0 ? renderGroupedRows(5, (item) => {
+        const rows = orderItems.length > 0 ? renderGroupedRows(6, (item) => {
             const isIncluded = isItemInclusion(item);
             if (!isIncluded) tempRowCount++;
             const itemRow = `
@@ -786,6 +838,7 @@ const JobOrderDetails = () => {
                     ${isIncluded ? ' <span style="display: inline-block; font-size: 8.5px; font-weight: 700; color: #047857; background: #d1fae5; border: 1px solid #6ee7b7; padding: 0.5px 5px; border-radius: 9999px; margin-left: 6px;">INCLUDED</span>' : ''}
                 </td>
                 <td class="text-center">${(item.item_type || 'part').toUpperCase()}</td>
+                <td class="text-center">${item.condition ? escapeHtml(item.condition) : '-'}</td>
                 <td class="text-center">${parseFloat(item.quantity || 1).toFixed(2)}</td>
                 <td class="text-right font-bold">${isIncluded ? '<span style="color: #047857; font-weight: 600;">Php 0.00</span>' : `Php ${parseFloat(item.total_price || (item.quantity * item.unit_price) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</td>
             </tr>
@@ -800,13 +853,14 @@ const JobOrderDetails = () => {
                     <span style="display: inline-block; font-size: 8.5px; font-weight: 700; color: #047857; background: #d1fae5; border: 1px solid #6ee7b7; padding: 0.5px 5px; border-radius: 9999px; margin-left: 6px;">INCLUDED</span>
                 </td>
                 <td class="text-center">${(inc.item_type || 'part').toUpperCase()}</td>
+                <td class="text-center" style="color: #94a3b8;">-</td>
                 <td class="text-center" style="color: #64748b;">${parseFloat(inc.quantity || 1).toFixed(2)}</td>
                 <td class="text-right font-bold" style="color: #047857; font-size: 10px;">Php 0.00</td>
             </tr>
             `).join('');
 
             return itemRow + inclusionRows;
-        }) : `<tr><td colspan="5" class="text-center">No parts or services recorded.</td></tr>`;
+        }) : `<tr><td colspan="6" class="text-center">No parts or services recorded.</td></tr>`;
 
         const html = `
             <div class="invoice-header">
@@ -843,6 +897,7 @@ const JobOrderDetails = () => {
                         <th style="width: 30px;" class="text-center">#</th>
                         <th>Item / Service Description</th>
                         <th style="width: 70px;" class="text-center">Type</th>
+                        <th style="width: 105px;" class="text-center">Condition</th>
                         <th style="width: 50px;" class="text-center">Qty</th>
                         <th style="width: 120px;" class="text-right">Total Amount</th>
                     </tr>
@@ -862,6 +917,8 @@ const JobOrderDetails = () => {
                     <span style="color: #d97706;">Php ${finalTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                 </div>
             </div>
+
+            ${renderRecommendationHtml()}
 
             <div class="signatures">
                 <div class="signature-box">Prepared by: ${order.advisor?.name || 'Service Advisor'}</div>
@@ -968,9 +1025,11 @@ const JobOrderDetails = () => {
                 </tbody>
             </table>
 
-            <div class="banner-box" style="background: #f8fafc; border: 1px solid #e2e8f0; margin-bottom: 25px;">
+            <div class="banner-box" style="background: #f8fafc; border: 1px solid #e2e8f0; margin-bottom: 16px;">
                 <strong>WORK ORDER SUMMARY:</strong> Total Parts: ${partsCount} item(s) | Labor Operations: ${laborCount} service(s) | Status: ${(order.status || '').toUpperCase()}
             </div>
+
+            ${renderRecommendationHtml()}
 
             <div class="signatures">
                 <div class="signature-box">Technician: ${order.mechanic?.name || '___________________'}</div>
@@ -1071,6 +1130,8 @@ const JobOrderDetails = () => {
                     <span>Php 0.00</span>
                 </div>
             </div>
+
+            ${renderRecommendationHtml()}
 
             <div class="signatures">
                 <div class="signature-box">Authorized Cancellation / Supervisor</div>
@@ -1315,7 +1376,13 @@ const JobOrderDetails = () => {
                             {order.diagnosis && (
                                 <div className="bg-blue-600/5 p-4 rounded-xl border border-blue-500/10">
                                     <p className="text-blue-400 text-xs font-bold uppercase mb-2 tracking-wider">Technical Diagnosis</p>
-                                    <p className="text-slate-200">{order.diagnosis}</p>
+                                    <p className="text-slate-200 whitespace-pre-wrap">{order.diagnosis}</p>
+                                </div>
+                            )}
+                            {order.recommendation && (
+                                <div className="bg-amber-500/5 p-4 rounded-xl border border-amber-500/20">
+                                    <p className="text-amber-400 text-xs font-bold uppercase mb-2 tracking-wider">Recommendation</p>
+                                    <p className="text-slate-200 whitespace-pre-wrap">{order.recommendation}</p>
                                 </div>
                             )}
                         </div>
@@ -1336,6 +1403,7 @@ const JobOrderDetails = () => {
                                     <tr className="text-slate-500 text-xs uppercase tracking-wider border-b border-slate-800 bg-slate-800/20">
                                         <th className="px-4 py-3 font-semibold w-36">Type</th>
                                         <th className="px-4 py-3 font-semibold">Description / Part</th>
+                                        <th className="px-4 py-3 font-semibold w-40">Condition</th>
                                         <th className="px-4 py-3 font-semibold text-center w-24">Qty</th>
                                         <th className="px-4 py-3 font-semibold text-right w-32">Price</th>
                                         <th className="px-4 py-3 font-semibold text-right w-32">Total</th>
@@ -1360,6 +1428,22 @@ const JobOrderDetails = () => {
                                                                 </span>
                                                             )}
                                                         </div>
+                                                    </td>
+                                                    <td className="px-4 py-3">
+                                                        <select
+                                                            disabled={savingConditionId === item.id}
+                                                            className="w-full bg-slate-900 border border-slate-700 hover:border-slate-600 focus:border-blue-500 rounded-lg px-2.5 py-1.5 text-slate-200 text-xs focus:ring-2 focus:ring-blue-500/40 outline-none transition-colors disabled:opacity-60 cursor-pointer"
+                                                            value={item.condition || ''}
+                                                            onChange={(e) => saveItemCondition(item, e.target.value)}
+                                                        >
+                                                            <option value="">-- None --</option>
+                                                            {item.condition && !CONDITION_OPTIONS.includes(item.condition) && (
+                                                                <option value={item.condition}>{item.condition}</option>
+                                                            )}
+                                                            {CONDITION_OPTIONS.map((opt) => (
+                                                                <option key={opt} value={opt}>{opt}</option>
+                                                            ))}
+                                                        </select>
                                                     </td>
                                                     <td className="px-4 py-3 text-center text-slate-300 text-sm">{item.quantity}</td>
                                                     <td className="px-4 py-3 text-right text-sm">
@@ -1412,6 +1496,7 @@ const JobOrderDetails = () => {
                                                                 </span>
                                                             </div>
                                                         </td>
+                                                        <td className="px-4 py-2 text-slate-600">-</td>
                                                         <td className="px-4 py-2 text-center text-slate-400">{inc.quantity}</td>
                                                         <td className="px-4 py-2 text-right text-emerald-400/90 font-medium text-xs">INCLUDED</td>
                                                         <td className="px-4 py-2 text-right text-emerald-400/90 font-semibold text-xs">₱0.00</td>
@@ -1663,6 +1748,18 @@ const JobOrderDetails = () => {
                                             )}
                                         </td>
                                         <td className="px-4 py-3">
+                                            <select
+                                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-2 text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
+                                                value={newItem.condition}
+                                                onChange={(e) => setNewItem({ ...newItem, condition: e.target.value })}
+                                            >
+                                                <option value="">-- Condition --</option>
+                                                {CONDITION_OPTIONS.map((opt) => (
+                                                    <option key={opt} value={opt}>{opt}</option>
+                                                ))}
+                                            </select>
+                                        </td>
+                                        <td className="px-4 py-3">
                                             <input
                                                 type="number"
                                                 min="1"
@@ -1704,7 +1801,7 @@ const JobOrderDetails = () => {
                                     </tr>
                                     ) : (
                                         <tr className="bg-slate-900/40 border-t border-slate-800/60">
-                                            <td colSpan="6" className="px-4 py-3 text-center">
+                                            <td colSpan="7" className="px-4 py-3 text-center">
                                                 <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
                                                     <LockClosedIcon className="h-3.5 w-3.5" />
                                                     <span>Job Order is fully paid. Items cannot be added or removed.</span>

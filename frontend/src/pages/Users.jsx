@@ -16,11 +16,12 @@ import {
     CheckCircleIcon,
     MagnifyingGlassIcon,
     EyeIcon,
-    CheckIcon
+    CheckIcon,
+    ExclamationTriangleIcon
 } from '@heroicons/react/24/outline';
 
 const Users = () => {
-    const { hasPermission, isSuperAdmin } = usePermission();
+    const { user: currentUser } = usePermission();
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -51,16 +52,25 @@ const Users = () => {
     // Permission Preview Drawer/Modal
     const [previewUser, setPreviewUser] = useState(null);
 
-    const [toastMessage, setToastMessage] = useState(null);
+    // Delete Confirmation Modal
+    const [userToDelete, setUserToDelete] = useState(null);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteError, setDeleteError] = useState('');
+
+    // Status Toggle Confirmation Modal
+    const [statusTarget, setStatusTarget] = useState(null);
+    const [updatingStatus, setUpdatingStatus] = useState(false);
+
+    const [toast, setToast] = useState(null);
 
     useEffect(() => {
         fetchUsers();
         fetchRoles();
     }, []);
 
-    const showToast = (msg) => {
-        setToastMessage(msg);
-        setTimeout(() => setToastMessage(null), 4000);
+    const showToast = (message, type = 'success') => {
+        setToast({ message, type });
+        setTimeout(() => setToast(null), 4500);
     };
 
     const fetchUsers = async () => {
@@ -143,22 +153,31 @@ const Users = () => {
             setShowModal(false);
             fetchUsers();
         } catch (error) {
-            alert(error.response?.data?.message || 'Failed to save user');
+            showToast(error.response?.data?.message || 'Failed to save user', 'error');
         } finally {
             setSubmitting(false);
         }
     };
 
-    const handleStatusToggle = async (user) => {
+    const handleStatusToggle = (user) => {
         const nextStatus = user.status === 'active' ? 'inactive' : 'active';
-        if (!window.confirm(`Are you sure you want to change status of "${user.name}" to ${nextStatus.toUpperCase()}?`)) return;
+        setStatusTarget({ user, nextStatus });
+    };
 
+    const confirmStatusToggle = async () => {
+        if (!statusTarget) return;
+        const { user, nextStatus } = statusTarget;
+        setUpdatingStatus(true);
         try {
             await api.patch(`/users/${user.id}/status`, { status: nextStatus });
             showToast(`User "${user.name}" is now ${nextStatus.toUpperCase()}.`);
+            setStatusTarget(null);
             fetchUsers();
         } catch (err) {
-            alert(err.response?.data?.message || 'Failed to update user status');
+            showToast(err.response?.data?.message || 'Failed to update user status', 'error');
+            setStatusTarget(null);
+        } finally {
+            setUpdatingStatus(false);
         }
     };
 
@@ -171,7 +190,7 @@ const Users = () => {
     const handlePasswordResetSubmit = async (e) => {
         e.preventDefault();
         if (!newPassword || newPassword.length < 6) {
-            alert('Password must be at least 6 characters.');
+            showToast('Password must be at least 6 characters.', 'error');
             return;
         }
         setResetting(true);
@@ -180,20 +199,41 @@ const Users = () => {
             showToast(`Password for "${resetUser.name}" reset successfully.`);
             setShowResetModal(false);
         } catch (err) {
-            alert(err.response?.data?.message || 'Failed to reset password');
+            showToast(err.response?.data?.message || 'Failed to reset password', 'error');
         } finally {
             setResetting(false);
         }
     };
 
-    const deleteUser = async (id, name) => {
-        if (!window.confirm(`Are you sure you want to permanently delete user "${name}"?`)) return;
+    const openDeleteModal = (user) => {
+        if (String(user.id) === String(currentUser?.id)) {
+            showToast('Cannot delete your own account.', 'error');
+            return;
+        }
+        setDeleteError('');
+        setUserToDelete(user);
+    };
+
+    const confirmDeleteUser = async () => {
+        if (!userToDelete) return;
+        setDeleting(true);
+        setDeleteError('');
         try {
-            await api.delete(`/users/${id}`);
-            showToast(`User "${name}" deleted.`);
+            await api.delete(`/users/${userToDelete.id}`);
+            const deletedName = userToDelete.name;
+            const deletedId = userToDelete.id;
+            setUsers(prev => prev.filter(u => String(u.id) !== String(deletedId)));
+            setUserToDelete(null);
+            showToast(`User "${deletedName}" deleted.`);
             fetchUsers();
         } catch (error) {
-            alert(error.response?.data?.message || 'Failed to delete user');
+            const msg = error.response?.data?.message || 'Failed to delete user';
+            const detail = error.response?.data?.error;
+            const fullMsg = detail && detail !== msg ? `${msg}: ${detail}` : msg;
+            setDeleteError(fullMsg);
+            showToast(msg, 'error');
+        } finally {
+            setDeleting(false);
         }
     };
 
@@ -210,10 +250,18 @@ const Users = () => {
     return (
         <div className="space-y-6">
             {/* Toast Notification */}
-            {toastMessage && (
-                <div className="fixed top-5 right-5 z-50 flex items-center gap-3 bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-2xl shadow-emerald-500/20 animate-in slide-in-from-top-3">
-                    <CheckCircleIcon className="h-5 w-5" />
-                    <span className="text-sm font-semibold">{toastMessage}</span>
+            {toast && (
+                <div className={`fixed top-5 right-5 z-50 flex items-center gap-3 px-5 py-3 rounded-2xl shadow-2xl animate-in slide-in-from-top-3 text-white ${
+                    toast.type === 'error'
+                        ? 'bg-red-600 shadow-red-500/20'
+                        : 'bg-emerald-600 shadow-emerald-500/20'
+                }`}>
+                    {toast.type === 'error' ? (
+                        <ExclamationTriangleIcon className="h-5 w-5 flex-shrink-0" />
+                    ) : (
+                        <CheckCircleIcon className="h-5 w-5 flex-shrink-0" />
+                    )}
+                    <span className="text-sm font-semibold">{toast.message}</span>
                 </div>
             )}
 
@@ -292,6 +340,11 @@ const Users = () => {
                                                 <div>
                                                     <div className="flex items-center gap-2">
                                                         <p className="text-sm font-bold text-white">{user.name}</p>
+                                                        {String(user.id) === String(currentUser?.id) && (
+                                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-500/15 text-blue-400 border border-blue-500/30">
+                                                                You
+                                                            </span>
+                                                        )}
                                                         {user.username && (
                                                             <span className="text-xs text-slate-500 font-mono">@{user.username}</span>
                                                         )}
@@ -369,6 +422,7 @@ const Users = () => {
                                             <div className="flex items-center justify-end space-x-1">
                                                 <Can do="users.reset_password">
                                                     <button 
+                                                        type="button"
                                                         onClick={() => handleOpenResetPassword(user)}
                                                         title="Reset Password"
                                                         className="p-2 text-slate-500 hover:text-indigo-400 hover:bg-indigo-500/10 rounded-lg transition-all"
@@ -378,6 +432,7 @@ const Users = () => {
                                                 </Can>
                                                 <Can do="users.edit">
                                                     <button 
+                                                        type="button"
                                                         onClick={() => handleOpenModal(user)}
                                                         title="Edit User"
                                                         className="p-2 text-slate-500 hover:text-amber-400 hover:bg-amber-400/10 rounded-lg transition-all"
@@ -386,13 +441,25 @@ const Users = () => {
                                                     </button>
                                                 </Can>
                                                 <Can do="users.delete">
-                                                    <button 
-                                                        onClick={() => deleteUser(user.id, user.name)}
-                                                        title="Delete User"
-                                                        className="p-2 text-slate-500 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all"
-                                                    >
-                                                        <TrashIcon className="h-4 w-4" />
-                                                    </button>
+                                                    {String(user.id) === String(currentUser?.id) ? (
+                                                        <button
+                                                            type="button"
+                                                            disabled
+                                                            title="Cannot delete your own account"
+                                                            className="p-2 text-slate-700 cursor-not-allowed rounded-lg"
+                                                        >
+                                                            <TrashIcon className="h-4 w-4" />
+                                                        </button>
+                                                    ) : (
+                                                        <button 
+                                                            type="button"
+                                                            onClick={() => openDeleteModal(user)}
+                                                            title="Delete User"
+                                                            className="p-2 text-slate-500 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all"
+                                                        >
+                                                            <TrashIcon className="h-4 w-4" />
+                                                        </button>
+                                                    )}
                                                 </Can>
                                             </div>
                                         </td>
@@ -672,6 +739,116 @@ const Users = () => {
                             >
                                 Close
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal: Delete User Confirmation */}
+            {userToDelete && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+                    <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden">
+                        <div className="flex items-center justify-between p-6 border-b border-slate-800">
+                            <div className="flex items-center gap-3">
+                                <div className="h-10 w-10 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-400">
+                                    <TrashIcon className="h-5 w-5" />
+                                </div>
+                                <div>
+                                    <h3 className="text-lg font-bold text-white">Delete User</h3>
+                                    <p className="text-xs text-slate-400">This action cannot be undone</p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={deleting}
+                                onClick={() => { setUserToDelete(null); setDeleteError(''); }}
+                                className="text-slate-500 hover:text-white transition-colors disabled:opacity-50"
+                            >
+                                <XMarkIcon className="h-6 w-6" />
+                            </button>
+                        </div>
+                        <div className="p-6 space-y-4">
+                            <p className="text-sm text-slate-300">
+                                Are you sure you want to delete <span className="font-bold text-white">{userToDelete.name}</span>?
+                            </p>
+                            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 text-xs space-y-1">
+                                <p className="text-slate-400">Email: <span className="text-white font-medium">{userToDelete.email}</span></p>
+                                <p className="text-slate-400">
+                                    Role:{' '}
+                                    <span className="text-white font-medium capitalize">
+                                        {userToDelete.role_names?.length ? userToDelete.role_names.join(', ') : (userToDelete.role || 'user').replace('_', ' ')}
+                                    </span>
+                                </p>
+                            </div>
+                            {deleteError && (
+                                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-400 flex items-start gap-2">
+                                    <ExclamationTriangleIcon className="h-4 w-4 flex-shrink-0 mt-0.5" />
+                                    <span>{deleteError}</span>
+                                </div>
+                            )}
+                            <div className="pt-2 border-t border-slate-800 flex justify-end space-x-3">
+                                <button
+                                    type="button"
+                                    disabled={deleting}
+                                    onClick={() => { setUserToDelete(null); setDeleteError(''); }}
+                                    className="px-5 py-2.5 text-sm font-semibold text-slate-400 hover:text-white transition-colors disabled:opacity-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={deleting}
+                                    onClick={confirmDeleteUser}
+                                    className="px-5 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 transition-all shadow-lg shadow-red-500/20 disabled:opacity-50"
+                                >
+                                    {deleting ? 'Deleting...' : 'Delete User'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal: Toggle Status Confirmation */}
+            {statusTarget && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+                    <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden">
+                        <div className="flex items-center justify-between p-6 border-b border-slate-800">
+                            <h3 className="text-lg font-bold text-white">Change Account Status</h3>
+                            <button
+                                type="button"
+                                disabled={updatingStatus}
+                                onClick={() => setStatusTarget(null)}
+                                className="text-slate-500 hover:text-white transition-colors disabled:opacity-50"
+                            >
+                                <XMarkIcon className="h-6 w-6" />
+                            </button>
+                        </div>
+                        <div className="p-6 space-y-4">
+                            <p className="text-sm text-slate-300">
+                                Change status of <span className="font-bold text-white">{statusTarget.user.name}</span> to{' '}
+                                <span className={`font-bold uppercase ${statusTarget.nextStatus === 'active' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                    {statusTarget.nextStatus}
+                                </span>?
+                            </p>
+                            <div className="pt-2 border-t border-slate-800 flex justify-end space-x-3">
+                                <button
+                                    type="button"
+                                    disabled={updatingStatus}
+                                    onClick={() => setStatusTarget(null)}
+                                    className="px-5 py-2.5 text-sm font-semibold text-slate-400 hover:text-white transition-colors disabled:opacity-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={updatingStatus}
+                                    onClick={confirmStatusToggle}
+                                    className="px-5 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 transition-all shadow-lg shadow-blue-500/20 disabled:opacity-50"
+                                >
+                                    {updatingStatus ? 'Updating...' : 'Confirm'}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

@@ -144,8 +144,17 @@ const requirePermission = (requiredPermission) => {
             return res.status(401).json({ message: 'Unauthorized. Please log in.' });
         }
 
-        // Super Admin bypass
-        if (req.user.role === 'super_admin' || req.user.role === 'admin') {
+        // Super Admin bypass (handles legacy role string or assigned roles array)
+        const normalizedRole = String(req.user.role || '').toLowerCase().trim();
+        const normalizedRoles = Array.isArray(req.user.roles)
+            ? req.user.roles.map(r => String(typeof r === 'object' ? (r?.slug || r?.name || '') : r).toLowerCase().trim())
+            : [];
+        if (
+            normalizedRole === 'super_admin' ||
+            normalizedRole === 'admin' ||
+            normalizedRoles.includes('super_admin') ||
+            normalizedRoles.includes('admin')
+        ) {
             req.userPermissions = ['*'];
             return next();
         }

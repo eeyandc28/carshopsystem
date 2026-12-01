@@ -98,7 +98,7 @@ class PaymentController extends Controller
     {
         $date = $request->date ? Carbon::parse($request->date) : Carbon::today();
 
-        $payments = Payment::with('jobOrder.customer')
+        $payments = Payment::with('jobOrder.vehicle.customer')
             ->whereDate('payment_date', $date->toDateString())
             ->get();
 
@@ -116,12 +116,12 @@ class PaymentController extends Controller
                 'payments' => $payments->map(function ($p) {
                     return [
                         'id' => $p->id,
-                        'job_order_number' => $p->jobOrder->job_order_number ?? 'N/A',
-                        'customer' => $p->jobOrder->customer->full_name ?? 'Walk-in',
+                        'job_order_number' => $p->jobOrder?->job_order_number ?? 'N/A',
+                        'customer' => $p->jobOrder?->vehicle?->customer?->full_name ?? 'Walk-in',
                         'amount' => $p->amount,
                         'payment_method' => $p->payment_method,
                         'reference_number' => $p->reference_number,
-                        'time' => Carbon::parse($p->payment_date)->format('H:i A'),
+                        'time' => Carbon::parse($p->payment_date)->format('h:i A'),
                     ];
                 })
             ]

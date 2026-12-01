@@ -244,6 +244,23 @@ export const PAYMENT_RECEIPT_CSS = `
         margin-top: 4px;
         font-size: 11px;
     }
+    .si-rec {
+        border: 1.5px solid #000;
+        padding: 5px 8px;
+        margin-top: 6px;
+        font-size: 11px;
+        line-height: 1.4;
+    }
+    .si-rec-title {
+        font-size: 10.5px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        margin-bottom: 2px;
+    }
+    .si-rec-body {
+        white-space: pre-wrap;
+    }
     .si-stamp {
         position: absolute;
         right: 30px;
@@ -299,7 +316,8 @@ export function buildPaymentReceiptHtml(params) {
         amountPaid = 0,
         amountPaidNow = 0,
         remainingBalance = 0,
-        receivedBy = 'Cashier'
+        receivedBy = 'Cashier',
+        recommendation = ''
     } = params;
 
     const isCash = (paymentMethod || '').toLowerCase() !== 'charge' && (paymentMethod || '').toLowerCase() !== 'credit';
@@ -489,6 +507,12 @@ export function buildPaymentReceiptHtml(params) {
                         </table>
                     </div>
                 </div>
+
+                ${recommendation && String(recommendation).trim() ? `
+                <div class="si-rec">
+                    <div class="si-rec-title">Recommendation:</div>
+                    <div class="si-rec-body">${esc(recommendation)}</div>
+                </div>` : ''}
 
                 <div class="si-sc">
                     <div class="recv">

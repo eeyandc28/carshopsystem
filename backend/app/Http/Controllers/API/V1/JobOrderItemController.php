@@ -34,6 +34,7 @@ class JobOrderItemController extends Controller
         $validated = $request->validate([
             'item_type' => 'required|string',
             'description' => 'required|string',
+            'condition' => 'nullable|string|max:100',
             'quantity' => 'required|numeric|min:0.01',
             'unit_price' => 'required|numeric|min:0',
             'inventory_id' => 'nullable',
@@ -58,6 +59,7 @@ class JobOrderItemController extends Controller
             'inventory_id' => $inventoryId,
             'item_type' => $validated['item_type'] ?? 'part',
             'description' => $validated['description'],
+            'condition' => $validated['condition'] ?? null,
             'quantity' => $validated['quantity'],
             'unit_price' => $validated['unit_price'],
             'total_price' => $totalPrice,
@@ -101,6 +103,23 @@ class JobOrderItemController extends Controller
         return response()->json([
             'data' => $item
         ], 201);
+    }
+
+    public function update(Request $request, $itemId)
+    {
+        $item = JobOrderItem::findOrFail($itemId);
+
+        $validated = $request->validate([
+            'condition' => 'nullable|string|max:100',
+        ]);
+
+        $item->update([
+            'condition' => $validated['condition'] ?? null,
+        ]);
+
+        return response()->json([
+            'data' => $item
+        ]);
     }
 
     public function destroy($itemId)

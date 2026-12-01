@@ -311,7 +311,7 @@ router.delete('/:id', requirePermission('users.delete'), async (req, res) => {
         const userId = req.params.id;
 
         // Prevent deleting self
-        if (userId == req.user?.id) {
+        if (String(userId) === String(req.user?.id)) {
             return res.status(400).json({ message: 'Cannot delete your own account.' });
         }
 
@@ -334,10 +334,36 @@ router.delete('/:id', requirePermission('users.delete'), async (req, res) => {
             }
         }
 
-        await supabase.from('user_roles').delete().eq('user_id', userId);
+        // Clear nullable foreign-key references and dependent rows before deleting the user
+        const safeCleanup = async (promise) => {
+            try {
+                await promise;
+            } catch {
+                // Ignore missing table/column errors across differing Supabase schemas
+            }
+        };
+
+        await Promise.all([
+            safeCleanup(supabase.from('job_orders').update({ service_advisor_id: null }).eq('service_advisor_id', userId)),
+            safeCleanup(supabase.from('job_orders').update({ mechanic_id: null }).eq('mechanic_id', userId)),
+            safeCleanup(supabase.from('users').update({ created_by: null }).eq('created_by', userId)),
+            safeCleanup(supabase.from('audit_logs').update({ user_id: null }).eq('user_id', userId)),
+            safeCleanup(supabase.from('push_subscriptions').delete().eq('user_id', userId)),
+            safeCleanup(supabase.from('notifications').delete().eq('user_id', userId)),
+            safeCleanup(supabase.from('user_roles').delete().eq('user_id', userId)),
+        ]);
+
         const { error: deleteError } = await supabase.from('users').delete().eq('id', userId);
 
-        if (deleteError) throw deleteError;
+        if (deleteError) {
+            if (deleteError.code === '23503') {
+                return res.status(409).json({
+                    message: 'Cannot delete this user because they are still referenced by existing records. Consider deactivating their account instead.',
+                    error: deleteError.message
+                });
+            }
+            throw deleteError;
+        }
 
         await logAudit(req, {
             action: 'delete',

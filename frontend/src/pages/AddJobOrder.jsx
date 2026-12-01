@@ -11,6 +11,7 @@ const schema = yup.object({
     vehicle_id: yup.string().required('Vehicle is required'),
     service_type: yup.string().required('Service type is required'),
     description: yup.string().required('Description is required'),
+    recommendation: yup.string().nullable(),
     estimated_cost: yup.number().typeError('Must be a number').nullable(),
     promised_at: yup.date().nullable(),
 }).required();
@@ -165,6 +166,17 @@ const AddJobOrder = () => {
                             placeholder="Describe the issues or work to be done..."
                         ></textarea>
                         {errors.description && <p className="mt-1 text-xs text-red-400">{errors.description.message}</p>}
+                    </div>
+
+                    <div>
+                        <label className="block text-sm font-medium text-slate-300 mb-2">Recommendation (Optional)</label>
+                        <textarea 
+                            {...register('recommendation')} 
+                            rows="3" 
+                            className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" 
+                            placeholder="Enter advisor or mechanic recommendations (e.g., next preventive maintenance, suggested parts to replace)..."
+                        ></textarea>
+                        {errors.recommendation && <p className="mt-1 text-xs text-red-400">{errors.recommendation.message}</p>}
                     </div>
 
                     <div>

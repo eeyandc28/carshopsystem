@@ -21,6 +21,7 @@ class JobOrderResource extends JsonResource
             'description' => $this->complaint,
             'diagnosis' => $this->diagnosis,
             'repair_action' => $this->repair_action,
+            'recommendation' => $this->recommendation,
             'promised_at' => $this->estimated_completion,
             'customer' => $this->vehicle ? $this->vehicle->customer : null,
             'vehicle' => $this->vehicle,

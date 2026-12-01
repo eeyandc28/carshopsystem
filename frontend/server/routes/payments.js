@@ -3,6 +3,29 @@ const supabase = require('../lib/supabase');
 
 const router = express.Router();
 
+const RECOMMENDATION_TAG_REGEX = /\n?<!--RECOMMENDATION:(.*?)-->/s;
+
+const unpackJobOrderRecommendation = (jo) => {
+    if (!jo) return jo;
+    const rawComplaint = jo.complaint || '';
+    let recommendation = jo.recommendation || null;
+    if (!recommendation) {
+        const match = rawComplaint.match(RECOMMENDATION_TAG_REGEX);
+        if (match && match[1]) {
+            try {
+                recommendation = JSON.parse(match[1]);
+            } catch {
+                recommendation = match[1];
+            }
+        }
+    }
+    return {
+        ...jo,
+        complaint: rawComplaint.replace(RECOMMENDATION_TAG_REGEX, '').trim(),
+        recommendation
+    };
+};
+
 // GET /api/v1/payments/unpaid
 router.get('/unpaid', async (req, res) => {
     try {
@@ -19,9 +42,9 @@ router.get('/unpaid', async (req, res) => {
                 .select('*, vehicle:vehicles(*, customer:customers(*)), payments(*)')
                 .order('updated_at', { ascending: false });
             if (fallbackErr) throw fallbackErr;
-            return res.json({ data: fallbackJos || [] });
+            return res.json({ data: (fallbackJos || []).map(unpackJobOrderRecommendation) });
         }
-        res.json({ data: jos || [] });
+        res.json({ data: (jos || []).map(unpackJobOrderRecommendation) });
     } catch (err) {
         res.status(500).json({ message: 'Failed to fetch unpaid job orders', error: err.message });
     }

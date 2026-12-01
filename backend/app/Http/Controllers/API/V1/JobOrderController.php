@@ -20,6 +20,8 @@ class JobOrderController extends Controller
         $validated = $request->validate([
             'vehicle_id' => 'required|exists:vehicles,id',
             'description' => 'required|string',
+            'recommendation' => 'nullable|string',
+            'estimated_cost' => 'nullable|numeric',
             'promised_at' => 'nullable|date',
         ]);
 
@@ -28,8 +30,10 @@ class JobOrderController extends Controller
             'vehicle_id' => $validated['vehicle_id'],
             'service_advisor_id' => $request->user()?->id ?? 1,
             'complaint' => $validated['description'],
+            'recommendation' => $validated['recommendation'] ?? null,
+            'estimated_cost' => $validated['estimated_cost'] ?? 0,
             'status' => 'pending',
-            'estimated_completion' => $validated['promised_at'],
+            'estimated_completion' => $validated['promised_at'] ?? null,
         ];
 
         $jobOrder = JobOrder::create($data);
@@ -49,6 +53,7 @@ class JobOrderController extends Controller
             'description' => 'sometimes|required|string',
             'diagnosis' => 'nullable|string',
             'repair_action' => 'nullable|string',
+            'recommendation' => 'nullable|string',
             'promised_at' => 'nullable|date',
             'cancellation_reason' => 'nullable|string',
         ]);

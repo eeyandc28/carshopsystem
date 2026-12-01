@@ -157,7 +157,8 @@ export default function Cashier() {
             amountPaid: prevPaid + paidNow,
             amountPaidNow: paidNow,
             remainingBalance: remaining,
-            receivedBy: user?.name || 'Cashier'
+            receivedBy: user?.name || 'Cashier',
+            recommendation: order.recommendation || ''
         });
 
         openPaymentReceipt(receiptHtml, `Payment_Receipt_${siNum}`);

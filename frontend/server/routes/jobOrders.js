@@ -4,6 +4,44 @@ const supabase = require('../lib/supabase');
 
 const router = express.Router();
 
+const RECOMMENDATION_TAG_REGEX = /\n?<!--RECOMMENDATION:(.*?)-->/s;
+
+function packRecommendationIntoComplaint(complaint, recommendation) {
+    const cleanComplaint = (complaint || '').replace(RECOMMENDATION_TAG_REGEX, '').trim();
+    const cleanRec = (recommendation || '').trim();
+    if (cleanRec) {
+        return cleanComplaint
+            ? `${cleanComplaint}\n<!--RECOMMENDATION:${JSON.stringify(cleanRec)}-->`
+            : `<!--RECOMMENDATION:${JSON.stringify(cleanRec)}-->`;
+    }
+    return cleanComplaint;
+}
+
+function unpackRecommendation(order) {
+    if (!order) return { description: '', recommendation: null };
+    const rawComplaint = order.complaint || '';
+    let recommendation = order.recommendation || null;
+
+    if (!recommendation) {
+        const match = rawComplaint.match(RECOMMENDATION_TAG_REGEX);
+        if (match && match[1]) {
+            try {
+                recommendation = JSON.parse(match[1]);
+            } catch {
+                recommendation = match[1];
+            }
+        }
+    }
+
+    const description = rawComplaint.replace(RECOMMENDATION_TAG_REGEX, '').trim();
+    return { description, recommendation };
+}
+
+function isMissingColumnError(err, col) {
+    const msg = String(err?.message || err?.details || '');
+    return err?.code === '42703' || err?.code === 'PGRST204' || msg.includes(`'${col}'`) || msg.includes(`"${col}"`);
+}
+
 // GET /job-orders
 router.get('/', async (req, res) => {
     try {
@@ -21,28 +59,32 @@ router.get('/', async (req, res) => {
         if (error) throw error;
 
         // Transform to match frontend expected format
-        const transformed = (data || []).map(order => ({
-            id: order.id,
-            order_number: order.job_order_number,
-            status: order.status,
-            description: order.complaint,
-            diagnosis: order.diagnosis,
-            repair_action: order.repair_action,
-            promised_at: order.estimated_completion,
-            estimated_cost: order.estimated_cost,
-            actual_cost: order.actual_cost,
-            customer: order.vehicle?.customer || null,
-            vehicle: order.vehicle ? {
-                id: order.vehicle.id,
-                plate_number: order.vehicle.plate_number,
-                brand: order.vehicle.brand,
-                model: order.vehicle.model,
-                year: order.vehicle.year
-            } : null,
-            advisor: order.service_advisor,
-            mechanic: order.mechanic,
-            created_at: order.created_at
-        }));
+        const transformed = (data || []).map(order => {
+            const { description, recommendation } = unpackRecommendation(order);
+            return {
+                id: order.id,
+                order_number: order.job_order_number,
+                status: order.status,
+                description,
+                diagnosis: order.diagnosis,
+                repair_action: order.repair_action,
+                recommendation,
+                promised_at: order.estimated_completion,
+                estimated_cost: order.estimated_cost,
+                actual_cost: order.actual_cost,
+                customer: order.vehicle?.customer || null,
+                vehicle: order.vehicle ? {
+                    id: order.vehicle.id,
+                    plate_number: order.vehicle.plate_number,
+                    brand: order.vehicle.brand,
+                    model: order.vehicle.model,
+                    year: order.vehicle.year
+                } : null,
+                advisor: order.service_advisor,
+                mechanic: order.mechanic,
+                created_at: order.created_at
+            };
+        });
 
         res.json({ data: transformed });
     } catch (err) {
@@ -53,40 +95,60 @@ router.get('/', async (req, res) => {
 // POST /job-orders
 router.post('/', async (req, res) => {
     try {
-        const { vehicle_id, description, promised_at, estimated_cost } = req.body;
+        const { vehicle_id, description, recommendation, promised_at, estimated_cost } = req.body;
 
         if (!vehicle_id || !description) {
             return res.status(422).json({ message: 'Vehicle and description are required' });
         }
 
         const jobOrderNumber = 'JO-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+        const selectClause = `
+            *,
+            vehicle:vehicles(*, customer:customers(*)),
+            service_advisor:users!job_orders_service_advisor_id_fkey(id, name, email)
+        `;
 
-        const { data, error } = await supabase
+        const payload = {
+            job_order_number: jobOrderNumber,
+            vehicle_id: parseInt(vehicle_id),
+            service_advisor_id: req.user.id,
+            complaint: description,
+            recommendation: recommendation || null,
+            status: 'pending',
+            estimated_completion: promised_at || null,
+            estimated_cost: estimated_cost || 0
+        };
+
+        let { data, error } = await supabase
             .from('job_orders')
-            .insert({
-                job_order_number: jobOrderNumber,
-                vehicle_id: parseInt(vehicle_id),
-                service_advisor_id: req.user.id,
-                complaint: description,
-                status: 'pending',
-                estimated_completion: promised_at || null,
-                estimated_cost: estimated_cost || 0
-            })
-            .select(`
-                *,
-                vehicle:vehicles(*, customer:customers(*)),
-                service_advisor:users!job_orders_service_advisor_id_fkey(id, name, email)
-            `)
+            .insert(payload)
+            .select(selectClause)
             .single();
 
+        if (error && isMissingColumnError(error, 'recommendation')) {
+            const fallbackPayload = {
+                ...payload,
+                complaint: packRecommendationIntoComplaint(description, recommendation)
+            };
+            delete fallbackPayload.recommendation;
+            ({ data, error } = await supabase
+                .from('job_orders')
+                .insert(fallbackPayload)
+                .select(selectClause)
+                .single());
+        }
+
         if (error) throw error;
+
+        const unpacked = unpackRecommendation(data);
 
         res.status(201).json({
             data: {
                 id: data.id,
                 order_number: data.job_order_number,
                 status: data.status,
-                description: data.complaint,
+                description: unpacked.description,
+                recommendation: unpacked.recommendation,
                 estimated_cost: data.estimated_cost,
                 actual_cost: data.actual_cost,
                 customer: data.vehicle?.customer || null,
@@ -117,14 +179,17 @@ router.get('/:id', async (req, res) => {
 
         if (error) return res.status(404).json({ message: 'Job order not found' });
 
+        const { description, recommendation } = unpackRecommendation(order);
+
         res.json({
             data: {
                 id: order.id,
                 order_number: order.job_order_number,
                 status: order.status,
-                description: order.complaint,
+                description,
                 diagnosis: order.diagnosis,
                 repair_action: order.repair_action,
+                recommendation,
                 promised_at: order.estimated_completion,
                 estimated_cost: order.estimated_cost,
                 actual_cost: order.actual_cost,
@@ -149,33 +214,62 @@ router.patch('/:id', async (req, res) => {
         if (req.body.description) updates.complaint = req.body.description;
         if (req.body.diagnosis !== undefined) updates.diagnosis = req.body.diagnosis || null;
         if (req.body.repair_action !== undefined) updates.repair_action = req.body.repair_action || null;
+        if (req.body.recommendation !== undefined) updates.recommendation = req.body.recommendation || null;
         if (req.body.promised_at !== undefined) updates.estimated_completion = req.body.promised_at || null;
         if (req.body.estimated_cost !== undefined) updates.estimated_cost = req.body.estimated_cost || 0;
         if (req.body.actual_cost !== undefined) updates.actual_cost = req.body.actual_cost || 0;
         
         updates.updated_at = new Date();
 
-        const { data, error } = await supabase
+        const selectClause = `
+            *,
+            vehicle:vehicles(*, customer:customers(*)),
+            service_advisor:users!job_orders_service_advisor_id_fkey(id, name, email)
+        `;
+
+        let { data, error } = await supabase
             .from('job_orders')
             .update(updates)
             .eq('id', req.params.id)
-            .select(`
-                *,
-                vehicle:vehicles(*, customer:customers(*)),
-                service_advisor:users!job_orders_service_advisor_id_fkey(id, name, email)
-            `)
+            .select(selectClause)
             .single();
 
+        if (error && isMissingColumnError(error, 'recommendation')) {
+            const fallbackUpdates = { ...updates };
+            delete fallbackUpdates.recommendation;
+            if (req.body.recommendation !== undefined) {
+                let baseComplaint = req.body.description;
+                if (baseComplaint === undefined) {
+                    const { data: existing } = await supabase
+                        .from('job_orders')
+                        .select('complaint')
+                        .eq('id', req.params.id)
+                        .single();
+                    baseComplaint = existing?.complaint || '';
+                }
+                fallbackUpdates.complaint = packRecommendationIntoComplaint(baseComplaint, req.body.recommendation);
+            }
+            ({ data, error } = await supabase
+                .from('job_orders')
+                .update(fallbackUpdates)
+                .eq('id', req.params.id)
+                .select(selectClause)
+                .single());
+        }
+
         if (error) throw error;
+
+        const unpacked = unpackRecommendation(data);
 
         res.json({
             data: {
                 id: data.id,
                 order_number: data.job_order_number,
                 status: data.status,
-                description: data.complaint,
+                description: unpacked.description,
                 diagnosis: data.diagnosis,
                 repair_action: data.repair_action,
+                recommendation: unpacked.recommendation,
                 promised_at: data.estimated_completion,
                 estimated_cost: data.estimated_cost,
                 actual_cost: data.actual_cost,
@@ -212,6 +306,38 @@ router.delete('/:id', async (req, res) => {
     }
 });
 
+const CONDITION_TAG_REGEX = /\n?<!--CONDITION:(.*?)-->/s;
+
+function packConditionIntoDescription(description, condition) {
+    const cleanDesc = (description || '').replace(CONDITION_TAG_REGEX, '').trim();
+    const cleanCond = (condition || '').trim();
+    if (cleanCond) {
+        return `${cleanDesc}<!--CONDITION:${JSON.stringify(cleanCond)}-->`;
+    }
+    return cleanDesc;
+}
+
+function unpackItemCondition(item) {
+    if (!item) return item;
+    const rawDesc = item.description || '';
+    let condition = item.condition || null;
+    if (!condition) {
+        const match = rawDesc.match(CONDITION_TAG_REGEX);
+        if (match && match[1]) {
+            try {
+                condition = JSON.parse(match[1]);
+            } catch {
+                condition = match[1];
+            }
+        }
+    }
+    return {
+        ...item,
+        description: rawDesc.replace(CONDITION_TAG_REGEX, '').trim(),
+        condition
+    };
+}
+
 // GET /job-orders/:id/items
 router.get('/:id/items', async (req, res) => {
     try {
@@ -222,7 +348,7 @@ router.get('/:id/items', async (req, res) => {
             .order('created_at', { ascending: true });
 
         if (error) throw error;
-        res.json({ data });
+        res.json({ data: (data || []).map(unpackItemCondition) });
     } catch (err) {
         res.status(500).json({ message: 'Failed to fetch items', error: err.message });
     }
@@ -231,22 +357,38 @@ router.get('/:id/items', async (req, res) => {
 // POST /job-orders/:id/items
 router.post('/:id/items', async (req, res) => {
     try {
-        const { item_type, description, quantity, unit_price, inventory_id } = req.body;
+        const { item_type, description, condition, quantity, unit_price, inventory_id } = req.body;
         const totalPrice = parseFloat(quantity) * parseFloat(unit_price);
 
-        const { data: item, error } = await supabase
+        const itemPayload = {
+            job_order_id: req.params.id,
+            inventory_id: inventory_id || null,
+            item_type,
+            description,
+            condition: condition || null,
+            quantity,
+            unit_price,
+            total_price: totalPrice
+        };
+
+        let { data: item, error } = await supabase
             .from('job_order_items')
-            .insert({
-                job_order_id: req.params.id,
-                inventory_id: inventory_id || null,
-                item_type,
-                description,
-                quantity,
-                unit_price,
-                total_price: totalPrice
-            })
+            .insert(itemPayload)
             .select()
             .single();
+
+        if (error && isMissingColumnError(error, 'condition')) {
+            const fallbackPayload = {
+                ...itemPayload,
+                description: packConditionIntoDescription(description, condition)
+            };
+            delete fallbackPayload.condition;
+            ({ data: item, error } = await supabase
+                .from('job_order_items')
+                .insert(fallbackPayload)
+                .select()
+                .single());
+        }
 
         if (error) throw error;
 
@@ -292,9 +434,44 @@ router.post('/:id/items', async (req, res) => {
             .update({ actual_cost: totalActualCost })
             .eq('id', req.params.id);
 
-        res.status(201).json({ data: item });
+        res.status(201).json({ data: unpackItemCondition(item) });
     } catch (err) {
         res.status(500).json({ message: 'Failed to add item', error: err.message });
+    }
+});
+
+// PATCH /job-orders/items/:itemId
+router.patch('/items/:itemId', async (req, res) => {
+    try {
+        const { condition } = req.body;
+
+        let { data: item, error } = await supabase
+            .from('job_order_items')
+            .update({ condition: condition || null })
+            .eq('id', req.params.itemId)
+            .select()
+            .single();
+
+        if (error && isMissingColumnError(error, 'condition')) {
+            const { data: existing } = await supabase
+                .from('job_order_items')
+                .select('description')
+                .eq('id', req.params.itemId)
+                .single();
+            if (!existing) return res.status(404).json({ message: 'Item not found' });
+
+            ({ data: item, error } = await supabase
+                .from('job_order_items')
+                .update({ description: packConditionIntoDescription(existing.description, condition) })
+                .eq('id', req.params.itemId)
+                .select()
+                .single());
+        }
+
+        if (error) throw error;
+        res.json({ data: unpackItemCondition(item) });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to update item', error: err.message });
     }
 });
 

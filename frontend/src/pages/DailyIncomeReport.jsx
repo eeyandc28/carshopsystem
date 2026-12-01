@@ -6,8 +6,8 @@ import {
     CurrencyDollarIcon,
     PrinterIcon
 } from '@heroicons/react/24/outline';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 export default function DailyIncomeReport() {
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
@@ -30,59 +30,84 @@ export default function DailyIncomeReport() {
         }
     };
 
+    const formatMoney = (val) =>
+        `PHP ${(parseFloat(val) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
     const printReport = () => {
         if (!reportData) return;
 
         const doc = new jsPDF();
-        
-        doc.setFontSize(20);
-        doc.setFont("helvetica", "bold");
+
+        doc.setFontSize(18);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(30, 41, 59);
         doc.text('DAILY INCOME REPORT', 105, 20, { align: 'center' });
-        
+
         doc.setFontSize(10);
-        doc.setFont("helvetica", "normal");
-        doc.text(`Date: ${reportData.date}`, 15, 30);
-        doc.text(`Generated: ${new Date().toLocaleString()}`, 150, 30);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(71, 85, 105);
+        doc.text(`Date: ${reportData.date || date}`, 14, 30);
+        doc.text(`Generated: ${new Date().toLocaleString()}`, 196, 30, { align: 'right' });
 
         // Summary Table
         const summaryBody = Object.entries(reportData.summary || {}).map(([method, amount]) => [
-            method, 
-            `PHP ${parseFloat(amount).toLocaleString()}`
+            method,
+            formatMoney(amount)
         ]);
-        summaryBody.push([{ content: 'TOTAL COLLECTION', styles: { fontStyle: 'bold' } }, { content: `PHP ${parseFloat(reportData.total).toLocaleString()}`, styles: { fontStyle: 'bold' } }]);
+        summaryBody.push([
+            { content: 'TOTAL COLLECTION', styles: { fontStyle: 'bold' } },
+            { content: formatMoney(reportData.total), styles: { fontStyle: 'bold' } }
+        ]);
 
-        doc.autoTable({
-            startY: 40,
+        autoTable(doc, {
+            startY: 38,
+            margin: { left: 14, right: 14 },
             head: [['Payment Method', 'Total Amount']],
             body: summaryBody,
             theme: 'grid',
-            headStyles: { fillColor: [41, 128, 185], textColor: 255 },
+            headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+            columnStyles: { 1: { halign: 'right' } },
             styles: { fontSize: 10, cellPadding: 5 }
         });
 
         // Transactions Table
         const txBody = (reportData.payments || []).map(p => [
-            p.time,
-            p.job_order_number,
-            p.customer,
-            p.payment_method,
+            p.time || '-',
+            p.job_order_number || 'N/A',
+            p.customer || 'Walk-in',
+            p.payment_method || '-',
             p.reference_number || '-',
-            `PHP ${parseFloat(p.amount).toLocaleString()}`
+            formatMoney(p.amount)
         ]);
 
         if (txBody.length > 0) {
-            doc.text('Transaction Details', 15, doc.lastAutoTable.finalY + 15);
-            doc.autoTable({
-                startY: doc.lastAutoTable.finalY + 20,
+            const nextY = (doc.lastAutoTable?.finalY || 75) + 12;
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(12);
+            doc.setTextColor(30, 41, 59);
+            doc.text('Transaction Details', 14, nextY);
+
+            autoTable(doc, {
+                startY: nextY + 5,
+                margin: { left: 14, right: 14 },
                 head: [['Time', 'Job Order', 'Customer', 'Method', 'Reference', 'Amount']],
                 body: txBody,
                 theme: 'striped',
-                headStyles: { fillColor: [52, 73, 94], textColor: 255 },
+                headStyles: { fillColor: [51, 65, 85], textColor: 255, fontStyle: 'bold' },
+                columnStyles: { 5: { halign: 'right', fontStyle: 'bold' } },
                 styles: { fontSize: 9, cellPadding: 4 }
             });
         }
 
-        window.open(doc.output('bloburl'), '_blank');
+        doc.autoPrint();
+        const blob = doc.output('blob');
+        const blobUrl = URL.createObjectURL(blob);
+        const printWin = window.open(blobUrl, '_blank');
+        if (!printWin) {
+            // Fallback if popup blocker prevents opening a new tab
+            doc.save(`DailyIncomeReport_${reportData.date || date}.pdf`);
+        }
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
     };
 
     return (
@@ -108,6 +133,7 @@ export default function DailyIncomeReport() {
                         />
                     </div>
                     <button
+                        type="button"
                         onClick={printReport}
                         disabled={!reportData || reportData.payments?.length === 0}
                         className="flex items-center px-4 py-2 bg-slate-800 text-white rounded-xl hover:bg-slate-700 transition-colors border border-slate-700 disabled:opacity-50 font-semibold"

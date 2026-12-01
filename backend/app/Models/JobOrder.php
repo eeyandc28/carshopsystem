@@ -19,6 +19,7 @@ class JobOrder extends Model
         'complaint',
         'diagnosis',
         'repair_action',
+        'recommendation',
         'status',
         'estimated_completion',
         'estimated_cost',

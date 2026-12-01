@@ -10,6 +10,7 @@ const schema = yup.object({
     description: yup.string().required('Description is required'),
     diagnosis: yup.string().nullable(),
     repair_action: yup.string().nullable(),
+    recommendation: yup.string().nullable(),
     status: yup.string().required('Status is required'),
     estimated_cost: yup.number().typeError('Must be a number').nullable(),
     actual_cost: yup.number().typeError('Must be a number').nullable(),
@@ -155,6 +156,16 @@ const EditJobOrder = () => {
                             rows="3" 
                             className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" 
                             placeholder="What was fixed and how..."
+                        ></textarea>
+                    </div>
+
+                    <div>
+                        <label className="block text-sm font-medium text-slate-300 mb-2">Recommendation</label>
+                        <textarea 
+                            {...register('recommendation')} 
+                            rows="3" 
+                            className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" 
+                            placeholder="Enter advisor or mechanic recommendations..."
                         ></textarea>
                     </div>
 
