@@ -4,7 +4,7 @@ import { yupResolver } from '@hookform/resolvers/yup';
 import * as yup from 'yup';
 import api from '../services/api';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ClipboardDocumentListIcon, ArrowLeftIcon } from '@heroicons/react/24/outline';
+import { ClipboardDocumentListIcon, ArrowLeftIcon, LockClosedIcon } from '@heroicons/react/24/outline';
 
 const schema = yup.object({
     description: yup.string().required('Description is required'),
@@ -54,10 +54,17 @@ const EditJobOrder = () => {
         }
     };
 
+    const isReleased = order?.status === 'released';
+
     const onSubmit = async (data) => {
         setLoading(true);
         try {
-            await api.patch(`/job-orders/${id}`, data);
+            const payload = { ...data };
+            if (isReleased) {
+                delete payload.status;
+                delete payload.promised_at;
+            }
+            await api.patch(`/job-orders/${id}`, payload);
             navigate(`/job-orders/${id}`);
         } catch (error) {
             console.error('Failed to update job order', error);
@@ -101,13 +108,31 @@ const EditJobOrder = () => {
                     </div>
                 </div>
 
+                {isReleased && (
+                    <div className="mb-6 p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center gap-3 text-amber-300 text-sm">
+                        <LockClosedIcon className="h-5 w-5 flex-shrink-0 text-amber-400" />
+                        <span>
+                            This job order is <strong>Released</strong>. Its status and promised delivery date are locked and can no longer be changed.
+                        </span>
+                    </div>
+                )}
+
                 <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         <div>
-                            <label className="block text-sm font-medium text-slate-300 mb-2">Status</label>
+                            <label className="flex items-center justify-between text-sm font-medium text-slate-300 mb-2">
+                                <span>Status</span>
+                                {isReleased && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
+                                        <LockClosedIcon className="h-3.5 w-3.5" />
+                                        Locked
+                                    </span>
+                                )}
+                            </label>
                             <select 
                                 {...register('status')} 
-                                className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all appearance-none"
+                                disabled={isReleased}
+                                className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all appearance-none disabled:opacity-60 disabled:cursor-not-allowed"
                             >
                                 <option value="pending">Pending</option>
                                 <option value="diagnosing">Diagnosing</option>
@@ -120,11 +145,20 @@ const EditJobOrder = () => {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-slate-300 mb-2">Promised Delivery Date</label>
+                            <label className="flex items-center justify-between text-sm font-medium text-slate-300 mb-2">
+                                <span>Promised Delivery Date</span>
+                                {isReleased && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
+                                        <LockClosedIcon className="h-3.5 w-3.5" />
+                                        Locked
+                                    </span>
+                                )}
+                            </label>
                             <input 
                                 type="date" 
                                 {...register('promised_at')} 
-                                className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" 
+                                disabled={isReleased}
+                                className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all disabled:opacity-60 disabled:cursor-not-allowed" 
                             />
                         </div>
                     </div>

@@ -58,10 +58,35 @@ class JobOrderController extends Controller
             'cancellation_reason' => 'nullable|string',
         ]);
 
+        if ($jobOrder->status === 'released') {
+            if (isset($validated['status']) && $validated['status'] !== 'released') {
+                return response()->json([
+                    'message' => 'Status cannot be changed once the job order is released.'
+                ], 422);
+            }
+
+            if (array_key_exists('promised_at', $validated)) {
+                $existingDate = $jobOrder->estimated_completion
+                    ? substr((string) $jobOrder->estimated_completion, 0, 10)
+                    : '';
+                $incomingDate = $validated['promised_at']
+                    ? substr((string) $validated['promised_at'], 0, 10)
+                    : '';
+
+                if ($incomingDate !== $existingDate) {
+                    return response()->json([
+                        'message' => 'Promised delivery date is locked once the job order is released.'
+                    ], 422);
+                }
+            }
+
+            unset($validated['status'], $validated['promised_at'], $validated['estimated_completion']);
+        }
+
         if (isset($validated['description'])) {
             $validated['complaint'] = $validated['description'];
         }
-        if (isset($validated['promised_at'])) {
+        if (array_key_exists('promised_at', $validated)) {
             $validated['estimated_completion'] = $validated['promised_at'];
         }
 

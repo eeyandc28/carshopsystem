@@ -208,14 +208,43 @@ router.get('/:id', async (req, res) => {
 // PATCH /job-orders/:id
 router.patch('/:id', async (req, res) => {
     try {
+        const { data: existingOrder, error: existingErr } = await supabase
+            .from('job_orders')
+            .select('id, status, estimated_completion, complaint')
+            .eq('id', req.params.id)
+            .single();
+
+        if (existingErr || !existingOrder) {
+            return res.status(404).json({ message: 'Job order not found' });
+        }
+
+        const isReleased = existingOrder.status === 'released';
+        const normalizeDate = (v) => {
+            if (!v) return '';
+            const m = String(v).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+            return m ? m[1] : String(v).trim();
+        };
+
+        if (isReleased) {
+            if (req.body.status !== undefined && req.body.status !== 'released') {
+                return res.status(422).json({ message: 'Status cannot be changed once the job order is released.' });
+            }
+            if (
+                req.body.promised_at !== undefined &&
+                normalizeDate(req.body.promised_at) !== normalizeDate(existingOrder.estimated_completion)
+            ) {
+                return res.status(422).json({ message: 'Promised delivery date is locked once the job order is released.' });
+            }
+        }
+
         const updates = {};
         
-        if (req.body.status) updates.status = req.body.status;
+        if (!isReleased && req.body.status) updates.status = req.body.status;
         if (req.body.description) updates.complaint = req.body.description;
         if (req.body.diagnosis !== undefined) updates.diagnosis = req.body.diagnosis || null;
         if (req.body.repair_action !== undefined) updates.repair_action = req.body.repair_action || null;
         if (req.body.recommendation !== undefined) updates.recommendation = req.body.recommendation || null;
-        if (req.body.promised_at !== undefined) updates.estimated_completion = req.body.promised_at || null;
+        if (!isReleased && req.body.promised_at !== undefined) updates.estimated_completion = req.body.promised_at || null;
         if (req.body.estimated_cost !== undefined) updates.estimated_cost = req.body.estimated_cost || 0;
         if (req.body.actual_cost !== undefined) updates.actual_cost = req.body.actual_cost || 0;
         

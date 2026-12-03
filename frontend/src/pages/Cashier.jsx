@@ -113,6 +113,18 @@ export default function Cashier() {
         }
     };
 
+    const formatInvoiceDate = (dateValue) => {
+        if (!dateValue) return new Date().toLocaleDateString();
+        const str = String(dateValue).trim();
+        const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (match) {
+            const [, y, m, d] = match;
+            return new Date(Number(y), Number(m) - 1, Number(d)).toLocaleDateString();
+        }
+        const parsed = new Date(str);
+        return isNaN(parsed.getTime()) ? new Date().toLocaleDateString() : parsed.toLocaleDateString();
+    };
+
     const printReceipt = async (order, amountPaid = 0, method = 'Cash', appliedDiscount = 0, refNo = '') => {
         let items = [];
         try {
@@ -144,7 +156,7 @@ export default function Cashier() {
 
         const receiptHtml = buildPaymentReceiptHtml({
             siNo: siNum,
-            date: new Date().toLocaleDateString(),
+            date: formatInvoiceDate(order.promised_at || order.estimated_completion),
             poNo: poNum,
             paymentMethod: method || 'Cash',
             customer: order.vehicle?.customer || order.customer || {},

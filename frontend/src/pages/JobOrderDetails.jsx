@@ -79,6 +79,7 @@ const JobOrderDetails = () => {
     const [includePackageItems, setIncludePackageItems] = useState(true);
     const descDropdownRef = useRef(null);
     const isOrderPaid = order?.payment_status === 'paid';
+    const isOrderReleased = order?.status === 'released';
 
     useEffect(() => {
         const handleClickOutside = (event) => {
@@ -297,13 +298,17 @@ const JobOrderDetails = () => {
     };
 
     const updateStatus = async (newStatus) => {
+        if (order?.status === 'released') {
+            alert('Status cannot be changed once the job order is released.');
+            return;
+        }
         setUpdating(true);
         try {
             await api.patch(`/job-orders/${id}`, { status: newStatus });
             fetchOrderDetails();
         } catch (error) {
             console.error('Failed to update status', error);
-            alert('Failed to update status');
+            alert(error.response?.data?.message || 'Failed to update status');
         } finally {
             setUpdating(false);
         }
@@ -658,6 +663,18 @@ const JobOrderDetails = () => {
     const escapeHtml = (str) =>
         String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+    const formatInvoiceDate = (dateValue) => {
+        if (!dateValue) return new Date().toLocaleDateString();
+        const str = String(dateValue).trim();
+        const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (match) {
+            const [, y, m, d] = match;
+            return new Date(Number(y), Number(m) - 1, Number(d)).toLocaleDateString();
+        }
+        const parsed = new Date(str);
+        return isNaN(parsed.getTime()) ? new Date().toLocaleDateString() : parsed.toLocaleDateString();
+    };
+
     const renderRecommendationHtml = () => {
         if (!order?.recommendation || !String(order.recommendation).trim()) return '';
         return `
@@ -669,7 +686,7 @@ const JobOrderDetails = () => {
     };
 
     const generateInvoice = () => {
-        const now = new Date().toLocaleDateString();
+        const invoiceDate = formatInvoiceDate(order.promised_at);
         const invNum = `INV-${(order.order_number || '').split('-')[1] || order.order_number}`;
         const calculatedItemsTotal = orderItems.reduce((sum, item) => {
             if (isItemInclusion(item)) return sum;
@@ -726,7 +743,7 @@ const JobOrderDetails = () => {
                         INVOICE ${isPaid ? '<span style="background: #d1fae5; color: #047857; border: 1px solid #6ee7b7; font-size: 11px; padding: 2px 8px; border-radius: 9999px; margin-left: 6px;">PAID</span>' : ''}
                     </div>
                     <div class="doc-number"><strong>Invoice #:</strong> ${invNum}</div>
-                    <div class="doc-number"><strong>Date:</strong> ${now}</div>
+                    <div class="doc-number"><strong>Date:</strong> ${invoiceDate}</div>
                     <div class="doc-number"><strong>Order #:</strong> ${order.order_number}</div>
                     <div class="doc-number"><strong>Payment Status:</strong> <span style="font-weight: 700; color: ${isPaid ? '#047857' : '#64748b'};">${(order.payment_status || 'unpaid').toUpperCase()}</span></div>
                 </div>
@@ -818,7 +835,7 @@ const JobOrderDetails = () => {
     };
 
     const printTemporaryInvoice = () => {
-        const now = new Date().toLocaleDateString();
+        const invoiceDate = formatInvoiceDate(order.promised_at);
         const tempInvNum = `TINV-${(order.order_number || '').replace(/^JO-/, '')}`;
         const calculatedItemsTotal = orderItems.reduce((sum, item) => {
             if (isItemInclusion(item)) return sum;
@@ -871,7 +888,7 @@ const JobOrderDetails = () => {
                     <div class="doc-badge" style="color: #d97706;">TEMPORARY INVOICE</div>
                     <div style="font-size: 9px; font-weight: bold; color: #b45309; margin-bottom: 4px;">[ DRAFT / ESTIMATE BILLING ]</div>
                     <div class="doc-number"><strong>Temp Inv #:</strong> ${tempInvNum}</div>
-                    <div class="doc-number"><strong>Date:</strong> ${now}</div>
+                    <div class="doc-number"><strong>Date:</strong> ${invoiceDate}</div>
                     <div class="doc-number"><strong>JO #:</strong> ${order.order_number}</div>
                 </div>
             </div>
@@ -935,7 +952,7 @@ const JobOrderDetails = () => {
     };
 
     const printServiceInvoice = () => {
-        const now = new Date().toLocaleDateString();
+        const invoiceDate = formatInvoiceDate(order.promised_at);
         const srvInvNum = `SRV-${(order.order_number || '').replace(/^JO-/, '')}`;
         const partsCount = orderItems.filter(i => (i.item_type || 'part') === 'part').length;
         const laborCount = orderItems.filter(i => (i.item_type || 'part') !== 'part').length;
@@ -983,7 +1000,7 @@ const JobOrderDetails = () => {
                     <div class="doc-badge" style="color: #2563eb;">SERVICE INVOICE</div>
                     <div style="font-size: 9px; font-weight: bold; color: #1d4ed8; margin-bottom: 4px;">[ WORK ORDER & SERVICE RECORD ]</div>
                     <div class="doc-number"><strong>Service Inv #:</strong> ${srvInvNum}</div>
-                    <div class="doc-number"><strong>Date:</strong> ${now}</div>
+                    <div class="doc-number"><strong>Date:</strong> ${invoiceDate}</div>
                     <div class="doc-number"><strong>JO #:</strong> ${order.order_number}</div>
                 </div>
             </div>
@@ -1047,7 +1064,7 @@ const JobOrderDetails = () => {
     };
 
     const printCancelledInvoice = () => {
-        const now = new Date().toLocaleDateString();
+        const invoiceDate = formatInvoiceDate(order.promised_at);
         const voidInvNum = `INV-${(order.order_number || '').replace(/^JO-/, '')} (VOID)`;
         const calculatedItemsTotal = orderItems.reduce((sum, item) => sum + parseFloat(item.total_price || (item.quantity * item.unit_price) || 0), 0);
         const originalTotal = parseFloat(order.actual_cost || order.estimated_cost || calculatedItemsTotal || 0);
@@ -1072,7 +1089,7 @@ const JobOrderDetails = () => {
                     <div class="doc-badge" style="color: #dc2626;">CANCELLED INVOICE</div>
                     <div style="font-size: 9px; font-weight: bold; color: #b91c1c; margin-bottom: 4px;">[ VOIDED - NO PAYMENT DUE ]</div>
                     <div class="doc-number"><strong>Invoice #:</strong> ${voidInvNum}</div>
-                    <div class="doc-number"><strong>Date:</strong> ${now}</div>
+                    <div class="doc-number"><strong>Date:</strong> ${invoiceDate}</div>
                     <div class="doc-number"><strong>JO #:</strong> ${order.order_number}</div>
                 </div>
             </div>
@@ -1325,6 +1342,12 @@ const JobOrderDetails = () => {
 
             {/* Status Progress Bar */}
             <div className="bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-800 shadow-lg overflow-x-auto">
+                {isOrderReleased && (
+                    <div className="mb-4 flex items-center gap-2 text-xs text-amber-400 font-medium">
+                        <LockClosedIcon className="h-4 w-4 flex-shrink-0" />
+                        <span>Status is locked because this job order has been released.</span>
+                    </div>
+                )}
                 <div className="flex items-center min-w-[800px]">
                     {statusSteps.map((step, index) => {
                         const isCurrent = order.status === step.id;
@@ -1339,11 +1362,12 @@ const JobOrderDetails = () => {
                                     <div className={`absolute right-0 left-1/2 top-4 h-0.5 -translate-y-1/2 ${isPast && order.status !== step.id ? 'bg-blue-500' : 'bg-slate-800'}`}></div>
                                 )}
                                 <button
-                                    disabled={updating}
+                                    disabled={updating || isOrderReleased}
+                                    title={isOrderReleased ? 'Status is locked once released' : `Set status to ${step.label}`}
                                     onClick={() => updateStatus(step.id)}
                                     className={`relative z-10 h-8 w-8 rounded-full flex items-center justify-center transition-all ${isCurrent ? 'bg-blue-600 ring-4 ring-blue-500/20 scale-110' :
                                             isPast ? 'bg-blue-500' : 'bg-slate-800 border border-slate-700'
-                                        }`}
+                                        } ${isOrderReleased ? 'cursor-not-allowed opacity-85' : ''}`}
                                 >
                                     {isPast && !isCurrent ? (
                                         <div className="h-2 w-2 bg-white rounded-full"></div>
