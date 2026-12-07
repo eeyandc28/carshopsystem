@@ -171,6 +171,20 @@ export const PAYMENT_RECEIPT_CSS = `
     .c { text-align: center; }
     .r { text-align: right; }
     .child { padding-left: 18px !important; color: #333; }
+    .cat-hdr td {
+        font-weight: 800;
+        font-size: 10.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        background: #f1f5f9;
+        padding: 3px 6px;
+    }
+    .cat-sub td {
+        font-weight: 700;
+        font-size: 10px;
+        background: #f8fafc;
+        text-align: right;
+    }
     .tag {
         display: inline-block;
         font-size: 7.5px;
@@ -334,7 +348,7 @@ export function buildPaymentReceiptHtml(params) {
         }
     ];
 
-    const itemRows = lines.map((l) => {
+    const renderLineRow = (l) => {
         const isInc = !!l.included || (parseFloat(l.unitPrice || 0) === 0 && (l.description || '').toLowerCase().includes('included'));
         const unit = isInc ? 'INCLUDED' : fmtMoney(l.unitPrice);
         const amt = isInc ? '0.00' : fmtMoney(l.amount || (l.quantity * l.unitPrice));
@@ -348,9 +362,82 @@ export function buildPaymentReceiptHtml(params) {
                 <td class="r">${unit}</td>
                 <td class="r">${amt}</td>
             </tr>`;
-    }).join('');
+    };
 
-    const blankCount = Math.max(0, MIN_ROWS - lines.length);
+    const hasCategories = lines.some((l) => l.category && String(l.category).trim());
+    let itemRows = '';
+    let renderedRowCount = 0;
+
+    if (hasCategories) {
+        // Attach included child rows to their parent item so they stay under the parent's category
+        const grouped = [];
+        let lastGroup = null;
+        lines.forEach((l) => {
+            const isInc = !!l.included || (parseFloat(l.unitPrice || 0) === 0 && (l.description || '').toLowerCase().includes('included'));
+            if (isInc) {
+                const m = (l.description || '').match(/\(Included with (.+)\)\s*$/i);
+                const parentName = m ? m[1].trim().toLowerCase() : null;
+                const target = (parentName && grouped.find((g) => (g.item.description || '').trim().toLowerCase() === parentName)) || lastGroup;
+                if (target) {
+                    target.children.push(l);
+                    return;
+                }
+            }
+            lastGroup = { item: l, children: [] };
+            grouped.push(lastGroup);
+        });
+
+        const buckets = [
+            { key: 'required', label: 'Required', items: [] },
+            { key: 'recommendation', label: 'Recommendation', items: [] },
+            { key: 'uncategorized', label: 'Other Charges', items: [] }
+        ];
+
+        grouped.forEach((g) => {
+            const rawCat = String(g.item.category || '').trim().toLowerCase();
+            if (rawCat === 'required') {
+                buckets[0].items.push(g);
+            } else if (rawCat === 'recommendation') {
+                buckets[1].items.push(g);
+            } else if (rawCat) {
+                let existing = buckets.find((b) => b.key === rawCat);
+                if (!existing) {
+                    existing = { key: rawCat, label: String(g.item.category).trim(), items: [] };
+                    buckets.splice(buckets.length - 1, 0, existing);
+                }
+                existing.items.push(g);
+            } else {
+                buckets[buckets.length - 1].items.push(g);
+            }
+        });
+
+        buckets.forEach((bucket) => {
+            if (bucket.items.length === 0) return;
+            itemRows += `<tr class="cat-hdr"><td colspan="4">${esc(bucket.label)}</td></tr>`;
+            renderedRowCount += 1;
+
+            let bucketSubtotal = 0;
+            bucket.items.forEach((g) => {
+                const allInGroup = [g.item, ...g.children];
+                allInGroup.forEach((l) => {
+                    itemRows += renderLineRow(l);
+                    renderedRowCount += 1;
+                    const isInc = !!l.included || (parseFloat(l.unitPrice || 0) === 0 && (l.description || '').toLowerCase().includes('included'));
+                    if (!isInc) {
+                        bucketSubtotal += parseFloat(l.amount || (l.quantity * l.unitPrice)) || 0;
+                    }
+                });
+            });
+
+            itemRows += `<tr class="cat-sub"><td colspan="3">${esc(bucket.label)} Subtotal</td><td class="r">${fmtMoney(bucketSubtotal)}</td></tr>`;
+            renderedRowCount += 1;
+        });
+    } else {
+        itemRows = lines.map(renderLineRow).join('');
+        renderedRowCount = lines.length;
+    }
+
+    const blankCount = Math.max(0, MIN_ROWS - renderedRowCount);
     const blankRows = Array.from({ length: blankCount })
         .map(() => '<tr><td>&nbsp;</td><td></td><td></td><td></td></tr>')
         .join('');

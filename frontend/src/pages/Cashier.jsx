@@ -132,6 +132,7 @@ export default function Cashier() {
             if (itemsRes.data?.data && Array.isArray(itemsRes.data.data)) {
                 items = itemsRes.data.data.map(item => ({
                     description: item.description || 'Service / Part item',
+                    category: item.category || '',
                     quantity: parseFloat(item.quantity) || 1,
                     unitPrice: parseFloat(item.unit_price) || 0,
                     amount: parseFloat(item.total_price || (item.quantity * item.unit_price)) || 0,

@@ -35,6 +35,7 @@ class JobOrderItemController extends Controller
             'item_type' => 'required|string',
             'description' => 'required|string',
             'condition' => 'nullable|string|max:100',
+            'category' => 'nullable|string|max:50',
             'quantity' => 'required|numeric|min:0.01',
             'unit_price' => 'required|numeric|min:0',
             'inventory_id' => 'nullable',
@@ -60,6 +61,7 @@ class JobOrderItemController extends Controller
             'item_type' => $validated['item_type'] ?? 'part',
             'description' => $validated['description'],
             'condition' => $validated['condition'] ?? null,
+            'category' => $validated['category'] ?? null,
             'quantity' => $validated['quantity'],
             'unit_price' => $validated['unit_price'],
             'total_price' => $totalPrice,
@@ -110,12 +112,21 @@ class JobOrderItemController extends Controller
         $item = JobOrderItem::findOrFail($itemId);
 
         $validated = $request->validate([
-            'condition' => 'nullable|string|max:100',
+            'condition' => 'sometimes|nullable|string|max:100',
+            'category' => 'sometimes|nullable|string|max:50',
         ]);
 
-        $item->update([
-            'condition' => $validated['condition'] ?? null,
-        ]);
+        $updates = [];
+        if (array_key_exists('condition', $validated)) {
+            $updates['condition'] = $validated['condition'] ?: null;
+        }
+        if (array_key_exists('category', $validated)) {
+            $updates['category'] = $validated['category'] ?: null;
+        }
+
+        if (!empty($updates)) {
+            $item->update($updates);
+        }
 
         return response()->json([
             'data' => $item

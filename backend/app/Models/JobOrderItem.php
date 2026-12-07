@@ -15,6 +15,7 @@ class JobOrderItem extends Model
         'item_type',
         'description',
         'condition',
+        'category',
         'quantity',
         'unit_price',
         'total_price',

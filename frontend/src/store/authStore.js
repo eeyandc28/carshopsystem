@@ -78,8 +78,14 @@ const useAuthStore = create((set) => ({
             });
             return true;
         } catch (error) {
+            const status = error.response?.status;
+            const serverMsg = error.response?.data?.message;
+            let message = serverMsg || 'Login failed';
+            if (!error.response || status === 502 || status === 503 || status === 504 || (status === 500 && !serverMsg)) {
+                message = 'Cannot connect to the backend API server. Make sure the backend server is running (e.g. php artisan serve --port=2223).';
+            }
             set({ 
-                error: error.response?.data?.message || 'Login failed', 
+                error: message, 
                 loading: false 
             });
             return false;

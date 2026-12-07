@@ -336,20 +336,30 @@ router.delete('/:id', async (req, res) => {
 });
 
 const CONDITION_TAG_REGEX = /\n?<!--CONDITION:(.*?)-->/s;
+const CATEGORY_TAG_REGEX = /\n?<!--CATEGORY:(.*?)-->/s;
 
-function packConditionIntoDescription(description, condition) {
-    const cleanDesc = (description || '').replace(CONDITION_TAG_REGEX, '').trim();
+function packItemMetaIntoDescription(description, { condition, category }) {
+    let cleanDesc = (description || '')
+        .replace(CONDITION_TAG_REGEX, '')
+        .replace(CATEGORY_TAG_REGEX, '')
+        .trim();
     const cleanCond = (condition || '').trim();
+    const cleanCat = (category || '').trim();
     if (cleanCond) {
-        return `${cleanDesc}<!--CONDITION:${JSON.stringify(cleanCond)}-->`;
+        cleanDesc += `<!--CONDITION:${JSON.stringify(cleanCond)}-->`;
+    }
+    if (cleanCat) {
+        cleanDesc += `<!--CATEGORY:${JSON.stringify(cleanCat)}-->`;
     }
     return cleanDesc;
 }
 
-function unpackItemCondition(item) {
+function unpackItemMeta(item) {
     if (!item) return item;
     const rawDesc = item.description || '';
     let condition = item.condition || null;
+    let category = item.category || null;
+
     if (!condition) {
         const match = rawDesc.match(CONDITION_TAG_REGEX);
         if (match && match[1]) {
@@ -360,10 +370,21 @@ function unpackItemCondition(item) {
             }
         }
     }
+    if (!category) {
+        const match = rawDesc.match(CATEGORY_TAG_REGEX);
+        if (match && match[1]) {
+            try {
+                category = JSON.parse(match[1]);
+            } catch {
+                category = match[1];
+            }
+        }
+    }
     return {
         ...item,
-        description: rawDesc.replace(CONDITION_TAG_REGEX, '').trim(),
-        condition
+        description: rawDesc.replace(CONDITION_TAG_REGEX, '').replace(CATEGORY_TAG_REGEX, '').trim(),
+        condition,
+        category
     };
 }
 
@@ -377,7 +398,7 @@ router.get('/:id/items', async (req, res) => {
             .order('created_at', { ascending: true });
 
         if (error) throw error;
-        res.json({ data: (data || []).map(unpackItemCondition) });
+        res.json({ data: (data || []).map(unpackItemMeta) });
     } catch (err) {
         res.status(500).json({ message: 'Failed to fetch items', error: err.message });
     }
@@ -386,7 +407,7 @@ router.get('/:id/items', async (req, res) => {
 // POST /job-orders/:id/items
 router.post('/:id/items', async (req, res) => {
     try {
-        const { item_type, description, condition, quantity, unit_price, inventory_id } = req.body;
+        const { item_type, description, condition, category, quantity, unit_price, inventory_id } = req.body;
         const totalPrice = parseFloat(quantity) * parseFloat(unit_price);
 
         const itemPayload = {
@@ -395,6 +416,7 @@ router.post('/:id/items', async (req, res) => {
             item_type,
             description,
             condition: condition || null,
+            category: category || null,
             quantity,
             unit_price,
             total_price: totalPrice
@@ -406,12 +428,13 @@ router.post('/:id/items', async (req, res) => {
             .select()
             .single();
 
-        if (error && isMissingColumnError(error, 'condition')) {
+        if (error && (isMissingColumnError(error, 'condition') || isMissingColumnError(error, 'category'))) {
             const fallbackPayload = {
                 ...itemPayload,
-                description: packConditionIntoDescription(description, condition)
+                description: packItemMetaIntoDescription(description, { condition, category })
             };
             delete fallbackPayload.condition;
+            delete fallbackPayload.category;
             ({ data: item, error } = await supabase
                 .from('job_order_items')
                 .insert(fallbackPayload)
@@ -463,7 +486,7 @@ router.post('/:id/items', async (req, res) => {
             .update({ actual_cost: totalActualCost })
             .eq('id', req.params.id);
 
-        res.status(201).json({ data: unpackItemCondition(item) });
+        res.status(201).json({ data: unpackItemMeta(item) });
     } catch (err) {
         res.status(500).json({ message: 'Failed to add item', error: err.message });
     }
@@ -472,33 +495,45 @@ router.post('/:id/items', async (req, res) => {
 // PATCH /job-orders/items/:itemId
 router.patch('/items/:itemId', async (req, res) => {
     try {
-        const { condition } = req.body;
+        const updates = {};
+        if (req.body.condition !== undefined) updates.condition = req.body.condition || null;
+        if (req.body.category !== undefined) updates.category = req.body.category || null;
+
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).json({ message: 'No fields to update' });
+        }
 
         let { data: item, error } = await supabase
             .from('job_order_items')
-            .update({ condition: condition || null })
+            .update(updates)
             .eq('id', req.params.itemId)
             .select()
             .single();
 
-        if (error && isMissingColumnError(error, 'condition')) {
+        if (error && (isMissingColumnError(error, 'condition') || isMissingColumnError(error, 'category'))) {
             const { data: existing } = await supabase
                 .from('job_order_items')
-                .select('description')
+                .select('*')
                 .eq('id', req.params.itemId)
                 .single();
             if (!existing) return res.status(404).json({ message: 'Item not found' });
 
+            const current = unpackItemMeta(existing);
+            const nextMeta = {
+                condition: req.body.condition !== undefined ? (req.body.condition || null) : current.condition,
+                category: req.body.category !== undefined ? (req.body.category || null) : current.category
+            };
+
             ({ data: item, error } = await supabase
                 .from('job_order_items')
-                .update({ description: packConditionIntoDescription(existing.description, condition) })
+                .update({ description: packItemMetaIntoDescription(current.description, nextMeta) })
                 .eq('id', req.params.itemId)
                 .select()
                 .single());
         }
 
         if (error) throw error;
-        res.json({ data: unpackItemCondition(item) });
+        res.json({ data: unpackItemMeta(item) });
     } catch (err) {
         res.status(500).json({ message: 'Failed to update item', error: err.message });
     }

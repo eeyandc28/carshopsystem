@@ -38,6 +38,11 @@ const CONDITION_OPTIONS = [
     'Used'
 ];
 
+const CATEGORY_OPTIONS = [
+    'Required',
+    'Recommendation'
+];
+
 const statusSteps = [
     { id: 'pending', label: 'Pending' },
     { id: 'diagnosing', label: 'Diagnosing' },
@@ -69,10 +74,12 @@ const JobOrderDetails = () => {
         service_id: '',
         description: '',
         condition: '',
+        category: '',
         quantity: 1,
         unit_price: 0
     });
     const [savingConditionId, setSavingConditionId] = useState(null);
+    const [savingCategoryId, setSavingCategoryId] = useState(null);
     const [descSearch, setDescSearch] = useState('');
     const [isDescOpen, setIsDescOpen] = useState(false);
     const [selectedServiceInclusions, setSelectedServiceInclusions] = useState([]);
@@ -234,6 +241,7 @@ const JobOrderDetails = () => {
                 service_id: '',
                 description: '',
                 condition: '',
+                category: '',
                 quantity: 1,
                 unit_price: 0
             });
@@ -269,6 +277,26 @@ const JobOrderDetails = () => {
             alert(error.response?.data?.message || 'Failed to save condition');
         } finally {
             setSavingConditionId(null);
+        }
+    };
+
+    const saveItemCategory = async (item, value) => {
+        const trimmed = (value || '').trim();
+        const prevValue = item.category || null;
+        if (trimmed === (prevValue || '').trim()) return;
+
+        setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, category: trimmed || null } : i));
+        setSavingCategoryId(item.id);
+        try {
+            const res = await api.patch(`/job-orders/items/${item.id}`, { category: trimmed || null });
+            const updated = res.data?.data;
+            setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, category: updated ? updated.category : (trimmed || null) } : i));
+        } catch (error) {
+            console.error('Failed to update item category', error);
+            setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, category: prevValue } : i));
+            alert(error.response?.data?.message || 'Failed to save category');
+        } finally {
+            setSavingCategoryId(null);
         }
     };
 
@@ -429,15 +457,85 @@ const JobOrderDetails = () => {
 
         const isPackage = (g) => g.children.length > 0 || getServiceInclusionsForItem(g.item).length > 0;
         return {
+            groups,
             orphans,
             packages: groups.filter(isPackage),
             suggested: groups.filter(g => !isPackage(g)).map(g => g.item)
         };
     };
 
-    // Renders invoice rows: packages first, then a "Suggested" section listing charges not included in the package
-    const renderGroupedRows = (colSpan, renderFn) => {
-        const { orphans, packages, suggested } = groupOrderItems();
+    // Renders invoice rows: grouped by tagged category (Required / Recommendation) when present, otherwise packages first then Suggested
+    const renderGroupedRows = (colSpan, renderFn, { showSubtotal = false } = {}) => {
+        const { groups, orphans, packages, suggested } = groupOrderItems();
+
+        const hasAnyCategory = (orderItems || []).some(i => i.category && String(i.category).trim());
+        if (hasAnyCategory) {
+            const entries = [
+                ...orphans.map(item => ({ item, children: [] })),
+                ...groups
+            ];
+
+            const buckets = [
+                { key: 'required', label: 'Required', bg: '#eff6ff', border: '#2563eb', text: '#1d4ed8', items: [] },
+                { key: 'recommendation', label: 'Recommendation', bg: '#fffbeb', border: '#f59e0b', text: '#b45309', items: [] },
+                { key: 'uncategorized', label: 'Other Charges', bg: '#f8fafc', border: '#64748b', text: '#475569', items: [] }
+            ];
+
+            entries.forEach((entry) => {
+                const rawCat = String(entry.item.category || '').trim().toLowerCase();
+                if (rawCat === 'required') {
+                    buckets[0].items.push(entry);
+                } else if (rawCat === 'recommendation') {
+                    buckets[1].items.push(entry);
+                } else if (rawCat) {
+                    let existing = buckets.find(b => b.key === rawCat);
+                    if (!existing) {
+                        existing = { key: rawCat, label: String(entry.item.category).trim(), bg: '#f8fafc', border: '#64748b', text: '#334155', items: [] };
+                        buckets.splice(buckets.length - 1, 0, existing);
+                    }
+                    existing.items.push(entry);
+                } else {
+                    buckets[buckets.length - 1].items.push(entry);
+                }
+            });
+
+            let html = '';
+            buckets.forEach((bucket) => {
+                if (bucket.items.length === 0) return;
+
+                html += `
+                <tr>
+                    <td colspan="${colSpan}" style="background: ${bucket.bg}; border-top: 2px solid ${bucket.border}; padding: 7px 10px;">
+                        <div style="font-size: 11px; font-weight: 800; color: ${bucket.text}; letter-spacing: 0.8px; text-transform: uppercase;">${escapeHtml(bucket.label)}</div>
+                    </td>
+                </tr>`;
+
+                let bucketSubtotal = 0;
+                bucket.items.forEach((entry) => {
+                    html += renderFn(entry.item);
+                    if (!isItemInclusion(entry.item)) {
+                        bucketSubtotal += parseFloat(entry.item.total_price || (entry.item.quantity * entry.item.unit_price) || 0);
+                    }
+                    entry.children.forEach((child) => {
+                        html += renderFn(child);
+                        if (!isItemInclusion(child)) {
+                            bucketSubtotal += parseFloat(child.total_price || (child.quantity * child.unit_price) || 0);
+                        }
+                    });
+                });
+
+                if (showSubtotal) {
+                    html += `
+                    <tr style="background: #f8fafc;">
+                        <td colspan="${colSpan - 1}" class="text-right" style="font-size: 10px; font-weight: 700; color: #475569; text-transform: uppercase;">${escapeHtml(bucket.label)} Subtotal:</td>
+                        <td class="text-right font-bold" style="font-size: 11px; color: #0f172a;">Php ${bucketSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    </tr>`;
+                }
+            });
+
+            return html;
+        }
+
         if (packages.length === 0) {
             return (orderItems || []).map(renderFn).join('');
         }
@@ -731,7 +829,7 @@ const JobOrderDetails = () => {
             `).join('');
 
             return itemRow + inclusionRows;
-        }) : `<tr><td colspan="5" class="text-center">No parts or services recorded.</td></tr>`;
+        }, { showSubtotal: true }) : `<tr><td colspan="5" class="text-center">No parts or services recorded.</td></tr>`;
 
         const html = `
             <div class="invoice-header">
@@ -877,7 +975,7 @@ const JobOrderDetails = () => {
             `).join('');
 
             return itemRow + inclusionRows;
-        }) : `<tr><td colspan="6" class="text-center">No parts or services recorded.</td></tr>`;
+        }, { showSubtotal: true }) : `<tr><td colspan="6" class="text-center">No parts or services recorded.</td></tr>`;
 
         const html = `
             <div class="invoice-header">
@@ -1069,16 +1167,21 @@ const JobOrderDetails = () => {
         const calculatedItemsTotal = orderItems.reduce((sum, item) => sum + parseFloat(item.total_price || (item.quantity * item.unit_price) || 0), 0);
         const originalTotal = parseFloat(order.actual_cost || order.estimated_cost || calculatedItemsTotal || 0);
 
-        const rows = orderItems.length > 0 ? orderItems.map((item, idx) => `
+        let cancelRowIdx = 0;
+        const rows = orderItems.length > 0 ? renderGroupedRows(6, (item) => {
+            const isIncluded = isItemInclusion(item);
+            if (!isIncluded) cancelRowIdx++;
+            return `
             <tr>
-                <td class="text-center">${idx + 1}</td>
+                <td class="text-center">${isIncluded ? '↳' : cancelRowIdx}</td>
                 <td><strong>${item.description || 'N/A'} [VOID]</strong></td>
                 <td class="text-center">${(item.item_type || 'part').toUpperCase()}</td>
                 <td class="text-center">${item.quantity}</td>
                 <td class="text-right" style="color: #64748b; text-decoration: line-through;">Php ${parseFloat(item.unit_price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                 <td class="text-right font-bold" style="color: #dc2626;">Php 0.00</td>
             </tr>
-        `).join('') : `<tr><td colspan="6" class="text-center">No items recorded on this cancelled invoice.</td></tr>`;
+            `;
+        }) : `<tr><td colspan="6" class="text-center">No items recorded on this cancelled invoice.</td></tr>`;
 
         const html = `
             <div class="invoice-header" style="border-bottom: 2px solid #fecaca; background: #fff5f5; padding: 12px; border-radius: 8px;">
@@ -1428,6 +1531,7 @@ const JobOrderDetails = () => {
                                         <th className="px-4 py-3 font-semibold w-36">Type</th>
                                         <th className="px-4 py-3 font-semibold">Description / Part</th>
                                         <th className="px-4 py-3 font-semibold w-40">Condition</th>
+                                        <th className="px-4 py-3 font-semibold w-40">Category</th>
                                         <th className="px-4 py-3 font-semibold text-center w-24">Qty</th>
                                         <th className="px-4 py-3 font-semibold text-right w-32">Price</th>
                                         <th className="px-4 py-3 font-semibold text-right w-32">Total</th>
@@ -1468,6 +1572,32 @@ const JobOrderDetails = () => {
                                                                 <option key={opt} value={opt}>{opt}</option>
                                                             ))}
                                                         </select>
+                                                    </td>
+                                                    <td className="px-4 py-3">
+                                                        {!isIncluded ? (
+                                                            <select
+                                                                disabled={savingCategoryId === item.id}
+                                                                className={`w-full bg-slate-900 border rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-blue-500/40 outline-none transition-colors disabled:opacity-60 cursor-pointer ${
+                                                                    item.category === 'Required'
+                                                                        ? 'border-blue-500/50 text-blue-300'
+                                                                        : item.category === 'Recommendation'
+                                                                            ? 'border-amber-500/50 text-amber-300'
+                                                                            : 'border-slate-700 hover:border-slate-600 text-slate-200'
+                                                                }`}
+                                                                value={item.category || ''}
+                                                                onChange={(e) => saveItemCategory(item, e.target.value)}
+                                                            >
+                                                                <option value="">-- None --</option>
+                                                                {item.category && !CATEGORY_OPTIONS.includes(item.category) && (
+                                                                    <option value={item.category}>{item.category}</option>
+                                                                )}
+                                                                {CATEGORY_OPTIONS.map((opt) => (
+                                                                    <option key={opt} value={opt}>{opt}</option>
+                                                                ))}
+                                                            </select>
+                                                        ) : (
+                                                            <span className="text-slate-600 text-xs">-</span>
+                                                        )}
                                                     </td>
                                                     <td className="px-4 py-3 text-center text-slate-300 text-sm">{item.quantity}</td>
                                                     <td className="px-4 py-3 text-right text-sm">
@@ -1520,6 +1650,7 @@ const JobOrderDetails = () => {
                                                                 </span>
                                                             </div>
                                                         </td>
+                                                        <td className="px-4 py-2 text-slate-600">-</td>
                                                         <td className="px-4 py-2 text-slate-600">-</td>
                                                         <td className="px-4 py-2 text-center text-slate-400">{inc.quantity}</td>
                                                         <td className="px-4 py-2 text-right text-emerald-400/90 font-medium text-xs">INCLUDED</td>
@@ -1784,6 +1915,18 @@ const JobOrderDetails = () => {
                                             </select>
                                         </td>
                                         <td className="px-4 py-3">
+                                            <select
+                                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-2 text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
+                                                value={newItem.category}
+                                                onChange={(e) => setNewItem({ ...newItem, category: e.target.value })}
+                                            >
+                                                <option value="">-- Category --</option>
+                                                {CATEGORY_OPTIONS.map((opt) => (
+                                                    <option key={opt} value={opt}>{opt}</option>
+                                                ))}
+                                            </select>
+                                        </td>
+                                        <td className="px-4 py-3">
                                             <input
                                                 type="number"
                                                 min="1"
@@ -1825,7 +1968,7 @@ const JobOrderDetails = () => {
                                     </tr>
                                     ) : (
                                         <tr className="bg-slate-900/40 border-t border-slate-800/60">
-                                            <td colSpan="7" className="px-4 py-3 text-center">
+                                            <td colSpan="8" className="px-4 py-3 text-center">
                                                 <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
                                                     <LockClosedIcon className="h-3.5 w-3.5" />
                                                     <span>Job Order is fully paid. Items cannot be added or removed.</span>
