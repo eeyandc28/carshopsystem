@@ -288,6 +288,13 @@ router.patch('/:id', async (req, res) => {
 
         if (error) throw error;
 
+        // Reconcile inventory if transitioning to/from cancelled
+        if (existingOrder.status !== 'cancelled' && data.status === 'cancelled') {
+            await adjustJobOrderInventoryStock(req.params.id, 'restore');
+        } else if (existingOrder.status === 'cancelled' && data.status !== 'cancelled') {
+            await adjustJobOrderInventoryStock(req.params.id, 'deduct');
+        }
+
         const unpacked = unpackRecommendation(data);
 
         res.json({
@@ -313,6 +320,55 @@ router.patch('/:id', async (req, res) => {
     }
 });
 
+// POST /job-orders/:id/cancel
+router.post('/:id/cancel', async (req, res) => {
+    try {
+        const { data: existingOrder, error: fetchErr } = await supabase
+            .from('job_orders')
+            .select('*')
+            .eq('id', req.params.id)
+            .single();
+
+        if (fetchErr || !existingOrder) {
+            return res.status(404).json({ message: 'Job order not found' });
+        }
+
+        if (existingOrder.status !== 'pending') {
+            return res.status(422).json({ message: 'Only pending job orders can be cancelled.' });
+        }
+
+        await adjustJobOrderInventoryStock(req.params.id, 'restore');
+
+        const cancelUpdates = {
+            status: 'cancelled',
+            updated_at: new Date()
+        };
+        if (req.body.reason) cancelUpdates.cancellation_reason = req.body.reason;
+        cancelUpdates.cancelled_at = new Date();
+
+        let { data, error } = await supabase
+            .from('job_orders')
+            .update(cancelUpdates)
+            .eq('id', req.params.id)
+            .select('*')
+            .single();
+
+        if (error && (isMissingColumnError(error, 'cancellation_reason') || isMissingColumnError(error, 'cancelled_at'))) {
+            ({ data, error } = await supabase
+                .from('job_orders')
+                .update({ status: 'cancelled', updated_at: new Date() })
+                .eq('id', req.params.id)
+                .select('*')
+                .single());
+        }
+
+        if (error) throw error;
+        res.json({ data });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to cancel job order', error: err.message });
+    }
+});
+
 // PUT /job-orders/:id (alias for PATCH)
 router.put('/:id', async (req, res) => {
     req.method = 'PATCH';
@@ -322,6 +378,16 @@ router.put('/:id', async (req, res) => {
 // DELETE /job-orders/:id
 router.delete('/:id', async (req, res) => {
     try {
+        const { data: existingOrder } = await supabase
+            .from('job_orders')
+            .select('status')
+            .eq('id', req.params.id)
+            .single();
+
+        if (existingOrder && existingOrder.status !== 'cancelled') {
+            await adjustJobOrderInventoryStock(req.params.id, 'restore');
+        }
+
         const { error } = await supabase
             .from('job_orders')
             .update({ deleted_at: new Date() })
@@ -404,15 +470,201 @@ router.get('/:id/items', async (req, res) => {
     }
 });
 
+function isRecommendationCategory(category) {
+    return String(category || '').trim().toLowerCase() === 'recommendation';
+}
+
+function stripIncludedSuffix(description) {
+    return String(description || '').replace(/\s*[(\[]Included with .+[)\]]\s*$/i, '').trim();
+}
+
+function isChildInclusionDescription(description) {
+    const lower = String(description || '').toLowerCase();
+    return lower.includes('(included with ') || lower.includes('[included with ');
+}
+
+function getParentNameFromChildDescription(description) {
+    const m = String(description || '').match(/[(\[]Included with (.+)[)\]]\s*$/i);
+    return m ? m[1].trim().toLowerCase() : null;
+}
+
+async function resolveInventoryId(explicitId, description) {
+    if (explicitId) return parseInt(explicitId, 10) || null;
+    const cleanName = stripIncludedSuffix(description).toLowerCase();
+    if (!cleanName) return null;
+
+    const { data: invList } = await supabase
+        .from('inventories')
+        .select('id, name, part_number')
+        .is('deleted_at', null);
+
+    const match = (invList || []).find(
+        (inv) =>
+            String(inv.name || '').trim().toLowerCase() === cleanName ||
+            String(inv.part_number || '').trim().toLowerCase() === cleanName
+    );
+    return match ? match.id : null;
+}
+
+async function getIncludedChildItemsForOrder(jobOrderId, parentItem) {
+    const { data: allItems } = await supabase
+        .from('job_order_items')
+        .select('*')
+        .eq('job_order_id', jobOrderId);
+
+    const parentClean = String(parentItem.description || '').trim().toLowerCase();
+    return (allItems || [])
+        .map(unpackItemMeta)
+        .filter((i) => {
+            if (String(i.id) === String(parentItem.id)) return false;
+            const d = String(i.description || '').toLowerCase();
+            return d.includes(`(included with ${parentClean})`) || d.includes(`[included with ${parentClean}]`);
+        });
+}
+
+async function isItemEffectivelyRecommendation(item) {
+    if (isRecommendationCategory(item.category)) return true;
+    const parentName = getParentNameFromChildDescription(item.description);
+    if (!parentName) return false;
+
+    const { data: siblings } = await supabase
+        .from('job_order_items')
+        .select('*')
+        .eq('job_order_id', item.job_order_id);
+
+    const parent = (siblings || [])
+        .map(unpackItemMeta)
+        .find((s) => String(s.id) !== String(item.id) && String(s.description || '').trim().toLowerCase() === parentName);
+
+    return !!(parent && isRecommendationCategory(parent.category));
+}
+
+async function adjustStockQuantity(inventoryId, delta, jobOrderId, notes) {
+    if (!inventoryId || !delta) return;
+    const { data: inv } = await supabase
+        .from('inventories')
+        .select('stock_quantity')
+        .eq('id', inventoryId)
+        .single();
+    if (!inv) return;
+
+    const currentStock = parseInt(inv.stock_quantity, 10) || 0;
+    const newStock = currentStock + delta;
+
+    await supabase
+        .from('inventories')
+        .update({ stock_quantity: newStock })
+        .eq('id', inventoryId);
+
+    try {
+        await supabase
+            .from('stock_movements')
+            .insert({
+                inventory_id: inventoryId,
+                transaction_type: delta < 0 ? 'OUT' : 'IN',
+                quantity: Math.abs(delta),
+                reference_id: String(jobOrderId),
+                reference_type: delta < 0 ? 'JobOrder' : 'JobOrderReturn',
+                balance_after: newStock,
+                notes: notes || (delta < 0 ? `Used in Job Order #${jobOrderId}` : `Returned from Job Order #${jobOrderId}`)
+            });
+    } catch {
+        // Ignore if stock_movements table is unavailable
+    }
+}
+
+async function adjustStockForItem(item, direction, includeCatalogInclusions = true) {
+    const qty = Math.max(0, Math.round(parseFloat(item.quantity) || 0));
+    const sign = direction === 'deduct' ? -1 : 1;
+    const invId = await resolveInventoryId(item.inventory_id, item.description);
+
+    if (invId && qty > 0) {
+        if (!item.inventory_id) {
+            await supabase
+                .from('job_order_items')
+                .update({ inventory_id: invId })
+                .eq('id', item.id);
+        }
+        await adjustStockQuantity(invId, sign * qty, item.job_order_id);
+    }
+
+    if (includeCatalogInclusions && !isChildInclusionDescription(item.description)) {
+        const cleanDesc = String(item.description || '').trim().toLowerCase();
+        const { data: services } = await supabase
+            .from('services')
+            .select('name, description, inclusions')
+            .is('deleted_at', null);
+
+        const srv = (services || []).find((s) => String(s.name || '').trim().toLowerCase() === cleanDesc);
+        if (srv) {
+            let incs = srv.inclusions;
+            if (typeof incs === 'string') {
+                try { incs = JSON.parse(incs); } catch { incs = []; }
+            }
+            if (!Array.isArray(incs) || incs.length === 0) {
+                const match = String(srv.description || '').match(/\n?<!--INCLUSIONS:(.*?)-->/s);
+                if (match && match[1]) {
+                    try { incs = JSON.parse(match[1]); } catch { incs = []; }
+                }
+            }
+            if (Array.isArray(incs)) {
+                for (const inc of incs) {
+                    const incInvId = await resolveInventoryId(inc.inventory_id || null, inc.name || '');
+                    const incQty = Math.max(0, Math.round((parseFloat(inc.quantity) || 1) * Math.max(1, parseFloat(item.quantity) || 1)));
+                    if (incInvId && incQty > 0) {
+                        await adjustStockQuantity(incInvId, sign * incQty, item.job_order_id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+async function adjustJobOrderInventoryStock(jobOrderId, direction) {
+    const { data: rawItems } = await supabase
+        .from('job_order_items')
+        .select('*')
+        .eq('job_order_id', jobOrderId);
+
+    const items = (rawItems || []).map(unpackItemMeta);
+    for (const item of items) {
+        if (await isItemEffectivelyRecommendation(item)) continue;
+        const children = await getIncludedChildItemsForOrder(jobOrderId, item);
+        await adjustStockForItem(item, direction, children.length === 0);
+    }
+}
+
 // POST /job-orders/:id/items
 router.post('/:id/items', async (req, res) => {
     try {
-        const { item_type, description, condition, category, quantity, unit_price, inventory_id } = req.body;
+        const {
+            item_type,
+            description,
+            condition,
+            category,
+            parent_category,
+            has_child_inclusions,
+            quantity,
+            unit_price,
+            inventory_id
+        } = req.body;
         const totalPrice = parseFloat(quantity) * parseFloat(unit_price);
+
+        const { data: jobOrder } = await supabase
+            .from('job_orders')
+            .select('id, status, payment_status')
+            .eq('id', req.params.id)
+            .single();
+
+        if (jobOrder && jobOrder.payment_status === 'paid') {
+            return res.status(422).json({ message: 'Cannot add items to a paid job order.' });
+        }
+
+        const resolvedInventoryId = await resolveInventoryId(inventory_id, description);
 
         const itemPayload = {
             job_order_id: req.params.id,
-            inventory_id: inventory_id || null,
+            inventory_id: resolvedInventoryId,
             item_type,
             description,
             condition: condition || null,
@@ -444,33 +696,15 @@ router.post('/:id/items', async (req, res) => {
 
         if (error) throw error;
 
-        // If it's a part, decrease inventory stock
-        if (item_type === 'part' && inventory_id) {
-            const { data: inv } = await supabase
-                .from('inventories')
-                .select('stock_quantity')
-                .eq('id', inventory_id)
-                .single();
-            
-            if (inv) {
-                await supabase
-                    .from('inventories')
-                    .update({ stock_quantity: inv.stock_quantity - quantity })
-                    .eq('id', inventory_id);
-                
-                // Log Movement
-                await supabase
-                    .from('stock_movements')
-                    .insert({
-                        inventory_id: inventory_id,
-                        transaction_type: 'OUT',
-                        quantity: quantity,
-                        reference_id: req.params.id,
-                        reference_type: 'JobOrder',
-                        balance_after: inv.stock_quantity - quantity,
-                        notes: `Used in Job Order #${req.params.id}`
-                    });
-            }
+        const unpackedItem = unpackItemMeta(item);
+        const isRec =
+            isRecommendationCategory(category) ||
+            isRecommendationCategory(parent_category) ||
+            (await isItemEffectivelyRecommendation(unpackedItem));
+
+        // Deduct inventory for ANY inventory-linked item (regardless of item_type) unless Recommendation or cancelled
+        if ((!jobOrder || jobOrder.status !== 'cancelled') && !isRec) {
+            await adjustStockForItem(unpackedItem, 'deduct', !has_child_inclusions);
         }
 
         // Update actual_cost in job_orders
@@ -486,7 +720,7 @@ router.post('/:id/items', async (req, res) => {
             .update({ actual_cost: totalActualCost })
             .eq('id', req.params.id);
 
-        res.status(201).json({ data: unpackItemMeta(item) });
+        res.status(201).json({ data: unpackedItem });
     } catch (err) {
         res.status(500).json({ message: 'Failed to add item', error: err.message });
     }
@@ -503,6 +737,16 @@ router.patch('/items/:itemId', async (req, res) => {
             return res.status(400).json({ message: 'No fields to update' });
         }
 
+        const { data: existingBefore } = await supabase
+            .from('job_order_items')
+            .select('*')
+            .eq('id', req.params.itemId)
+            .single();
+
+        if (!existingBefore) return res.status(404).json({ message: 'Item not found' });
+        const beforeMeta = unpackItemMeta(existingBefore);
+        const wasRecommendation = isRecommendationCategory(beforeMeta.category);
+
         let { data: item, error } = await supabase
             .from('job_order_items')
             .update(updates)
@@ -511,29 +755,42 @@ router.patch('/items/:itemId', async (req, res) => {
             .single();
 
         if (error && (isMissingColumnError(error, 'condition') || isMissingColumnError(error, 'category'))) {
-            const { data: existing } = await supabase
-                .from('job_order_items')
-                .select('*')
-                .eq('id', req.params.itemId)
-                .single();
-            if (!existing) return res.status(404).json({ message: 'Item not found' });
-
-            const current = unpackItemMeta(existing);
             const nextMeta = {
-                condition: req.body.condition !== undefined ? (req.body.condition || null) : current.condition,
-                category: req.body.category !== undefined ? (req.body.category || null) : current.category
+                condition: req.body.condition !== undefined ? (req.body.condition || null) : beforeMeta.condition,
+                category: req.body.category !== undefined ? (req.body.category || null) : beforeMeta.category
             };
 
             ({ data: item, error } = await supabase
                 .from('job_order_items')
-                .update({ description: packItemMetaIntoDescription(current.description, nextMeta) })
+                .update({ description: packItemMetaIntoDescription(beforeMeta.description, nextMeta) })
                 .eq('id', req.params.itemId)
                 .select()
                 .single());
         }
 
         if (error) throw error;
-        res.json({ data: unpackItemMeta(item) });
+        const unpackedAfter = unpackItemMeta(item);
+
+        // Reconcile inventory when switching between Recommendation <-> Required/Charged
+        if (req.body.category !== undefined) {
+            const { data: jobOrder } = await supabase
+                .from('job_orders')
+                .select('status')
+                .eq('id', unpackedAfter.job_order_id)
+                .single();
+
+            const isNowRecommendation = isRecommendationCategory(unpackedAfter.category);
+            if ((!jobOrder || jobOrder.status !== 'cancelled') && wasRecommendation !== isNowRecommendation) {
+                const direction = isNowRecommendation ? 'restore' : 'deduct';
+                const childItems = await getIncludedChildItemsForOrder(unpackedAfter.job_order_id, unpackedAfter);
+                await adjustStockForItem(unpackedAfter, direction, childItems.length === 0);
+                for (const child of childItems) {
+                    await adjustStockForItem(child, direction, false);
+                }
+            }
+        }
+
+        res.json({ data: unpackedAfter });
     } catch (err) {
         res.status(500).json({ message: 'Failed to update item', error: err.message });
     }
@@ -542,14 +799,40 @@ router.patch('/items/:itemId', async (req, res) => {
 // DELETE /job-orders/items/:itemId
 router.delete('/items/:itemId', async (req, res) => {
     try {
-        // Get item info first to know the job_order_id and inventory_id
-        const { data: item } = await supabase
+        const { data: rawItem } = await supabase
             .from('job_order_items')
             .select('*')
             .eq('id', req.params.itemId)
             .single();
 
-        if (!item) return res.status(404).json({ message: 'Item not found' });
+        if (!rawItem) return res.status(404).json({ message: 'Item not found' });
+        const item = unpackItemMeta(rawItem);
+
+        const { data: jobOrder } = await supabase
+            .from('job_orders')
+            .select('status, payment_status')
+            .eq('id', item.job_order_id)
+            .single();
+
+        if (jobOrder && jobOrder.payment_status === 'paid') {
+            return res.status(422).json({ message: 'Cannot remove items from a paid job order.' });
+        }
+
+        const shouldRestoreStock = (!jobOrder || jobOrder.status !== 'cancelled') && !(await isItemEffectivelyRecommendation(item));
+        const includedChildItems = await getIncludedChildItemsForOrder(item.job_order_id, item);
+
+        // 1. Restore parent item stock (and catalog inclusions only if no separate child rows exist)
+        if (shouldRestoreStock) {
+            await adjustStockForItem(item, 'restore', includedChildItems.length === 0);
+        }
+
+        // 2. Cascade delete child inclusion rows & restore their stock if applicable
+        for (const child of includedChildItems) {
+            if (shouldRestoreStock && !isRecommendationCategory(child.category)) {
+                await adjustStockForItem(child, 'restore', false);
+            }
+            await supabase.from('job_order_items').delete().eq('id', child.id);
+        }
 
         const { error } = await supabase
             .from('job_order_items')
@@ -558,36 +841,7 @@ router.delete('/items/:itemId', async (req, res) => {
 
         if (error) throw error;
 
-        // If it was a part, restore inventory stock
-        if (item.item_type === 'part' && item.inventory_id) {
-            const { data: inv } = await supabase
-                .from('inventories')
-                .select('stock_quantity')
-                .eq('id', item.inventory_id)
-                .single();
-            
-            if (inv) {
-                await supabase
-                    .from('inventories')
-                    .update({ stock_quantity: inv.stock_quantity + item.quantity })
-                    .eq('id', item.inventory_id);
-                
-                // Log Movement
-                await supabase
-                    .from('stock_movements')
-                    .insert({
-                        inventory_id: item.inventory_id,
-                        transaction_type: 'IN',
-                        quantity: item.quantity,
-                        reference_id: item.job_order_id.toString(),
-                        reference_type: 'JobOrderReturn',
-                        balance_after: inv.stock_quantity + item.quantity,
-                        notes: `Returned from Job Order #${item.job_order_id}`
-                    });
-            }
-        }
-
-        // Update actual_cost in job_orders
+        // 3. Update actual_cost in job_orders
         const { data: allItems } = await supabase
             .from('job_order_items')
             .select('total_price')

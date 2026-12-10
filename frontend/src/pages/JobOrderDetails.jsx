@@ -219,16 +219,21 @@ const JobOrderDetails = () => {
         if (updating || !newItem.description) return;
         setUpdating(true);
         try {
-            await api.post(`/job-orders/${id}/items`, newItem);
+            const hasChildInclusions = includePackageItems && selectedServiceInclusions.length > 0;
+            await api.post(`/job-orders/${id}/items`, {
+                ...newItem,
+                has_child_inclusions: hasChildInclusions
+            });
 
             // If service inclusions are selected, automatically append them as line items (covered by service price, ₱0.00 charge)
-            if (includePackageItems && selectedServiceInclusions.length > 0) {
+            if (hasChildInclusions) {
                 for (const inc of selectedServiceInclusions) {
                     await api.post(`/job-orders/${id}/items`, {
                         item_type: inc.item_type || 'part',
                         inventory_id: inc.inventory_id || null,
                         service_id: newItem.service_id || null,
                         description: `${inc.name} (Included with ${newItem.description})`,
+                        parent_category: newItem.category || null,
                         quantity: parseFloat(inc.quantity) || 1,
                         unit_price: 0
                     });
@@ -251,6 +256,7 @@ const JobOrderDetails = () => {
             setIsDescOpen(false);
             fetchOrderItems();
             fetchOrderDetails();
+            fetchInventory();
         } catch (error) {
             alert('Failed to add item');
         } finally {
@@ -291,6 +297,7 @@ const JobOrderDetails = () => {
             const res = await api.patch(`/job-orders/items/${item.id}`, { category: trimmed || null });
             const updated = res.data?.data;
             setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, category: updated ? updated.category : (trimmed || null) } : i));
+            fetchInventory();
         } catch (error) {
             console.error('Failed to update item category', error);
             setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, category: prevValue } : i));
@@ -465,15 +472,21 @@ const JobOrderDetails = () => {
     };
 
     // Renders invoice rows: grouped by tagged category (Required / Recommendation) when present, otherwise packages first then Suggested
-    const renderGroupedRows = (colSpan, renderFn, { showSubtotal = false } = {}) => {
+    const renderGroupedRows = (colSpan, renderFn, { showSubtotal = false, onlyCategory = null } = {}) => {
         const { groups, orphans, packages, suggested } = groupOrderItems();
 
-        const hasAnyCategory = (orderItems || []).some(i => i.category && String(i.category).trim());
+        const targetCat = onlyCategory ? String(onlyCategory).trim().toLowerCase() : null;
+        const hasAnyCategory = !!targetCat || (orderItems || []).some(i => i.category && String(i.category).trim());
         if (hasAnyCategory) {
             const entries = [
                 ...orphans.map(item => ({ item, children: [] })),
                 ...groups
-            ];
+            ].filter((entry) => {
+                if (!targetCat) return true;
+                return String(entry.item.category || '').trim().toLowerCase() === targetCat;
+            });
+
+            if (entries.length === 0) return '';
 
             const buckets = [
                 { key: 'required', label: 'Required', bg: '#eff6ff', border: '#2563eb', text: '#1d4ed8', items: [] },
@@ -786,9 +799,23 @@ const JobOrderDetails = () => {
     const generateInvoice = () => {
         const invoiceDate = formatInvoiceDate(order.promised_at);
         const invNum = `INV-${(order.order_number || '').split('-')[1] || order.order_number}`;
-        const calculatedItemsTotal = orderItems.reduce((sum, item) => {
-            if (isItemInclusion(item)) return sum;
-            return sum + parseFloat(item.total_price || (item.quantity * item.unit_price) || 0);
+        const { groups, orphans } = groupOrderItems();
+        const requiredEntries = [
+            ...orphans.map(item => ({ item, children: [] })),
+            ...groups
+        ].filter(entry => String(entry.item.category || '').trim().toLowerCase() === 'required');
+
+        const calculatedItemsTotal = requiredEntries.reduce((sum, entry) => {
+            let entryTotal = 0;
+            if (!isItemInclusion(entry.item)) {
+                entryTotal += parseFloat(entry.item.total_price || (entry.item.quantity * entry.item.unit_price) || 0);
+            }
+            entry.children.forEach((child) => {
+                if (!isItemInclusion(child)) {
+                    entryTotal += parseFloat(child.total_price || (child.quantity * child.unit_price) || 0);
+                }
+            });
+            return sum + entryTotal;
         }, 0);
         const finalTotal = calculatedItemsTotal;
         const isPaid = order.payment_status === 'paid';
@@ -798,7 +825,7 @@ const JobOrderDetails = () => {
         const balanceDue = isPaid ? 0 : Math.max(0, netTotal - paidAmount);
 
         let rowCount = 0;
-        const rows = orderItems.length > 0 ? renderGroupedRows(5, (item) => {
+        const groupedRowsHtml = requiredEntries.length > 0 ? renderGroupedRows(5, (item) => {
             const isIncluded = isItemInclusion(item);
             if (!isIncluded) rowCount++;
             const itemRow = `
@@ -829,7 +856,8 @@ const JobOrderDetails = () => {
             `).join('');
 
             return itemRow + inclusionRows;
-        }, { showSubtotal: true }) : `<tr><td colspan="5" class="text-center">No parts or services recorded.</td></tr>`;
+        }, { showSubtotal: true, onlyCategory: 'required' }) : '';
+        const rows = groupedRowsHtml || `<tr><td colspan="5" class="text-center">No required parts or services recorded.</td></tr>`;
 
         const html = `
             <div class="invoice-header">

@@ -137,32 +137,11 @@ class JobOrderController extends Controller
     {
         $items = \App\Models\JobOrderItem::where('job_order_id', $jobOrder->id)->get();
         foreach ($items as $item) {
-            if ($item->inventory_id) {
-                $inv = \App\Models\Inventory::find($item->inventory_id);
-                if ($inv) {
-                    $inv->increment('stock_quantity', (int)$item->quantity);
-                }
+            if (JobOrderItemController::isEffectivelyRecommendation($item)) {
+                continue;
             }
-
-            // Restore any service inclusions
-            $service = \App\Models\Service::whereRaw('LOWER(name) = ?', [strtolower(trim($item->description))])->first();
-            if ($service && !empty($service->inclusions)) {
-                $incs = is_array($service->inclusions) ? $service->inclusions : (json_decode($service->inclusions, true) ?: []);
-                foreach ($incs as $inc) {
-                    $incInvId = $inc['inventory_id'] ?? null;
-                    if (!$incInvId && !empty($inc['name'])) {
-                        $matchInv = \App\Models\Inventory::whereRaw('LOWER(name) = ?', [strtolower(trim($inc['name']))])->first();
-                        if ($matchInv) $incInvId = $matchInv->id;
-                    }
-                    if ($incInvId) {
-                        $incInv = \App\Models\Inventory::find($incInvId);
-                        if ($incInv) {
-                            $qty = (int)($inc['quantity'] ?? 1) * (int)$item->quantity;
-                            $incInv->increment('stock_quantity', $qty);
-                        }
-                    }
-                }
-            }
+            $hasSeparateChildren = JobOrderItemController::getIncludedChildItems($item)->isNotEmpty();
+            JobOrderItemController::adjustStockForItem($item, 'restore', !$hasSeparateChildren);
         }
     }
 
@@ -170,37 +149,19 @@ class JobOrderController extends Controller
     {
         $items = \App\Models\JobOrderItem::where('job_order_id', $jobOrder->id)->get();
         foreach ($items as $item) {
-            if ($item->inventory_id) {
-                $inv = \App\Models\Inventory::find($item->inventory_id);
-                if ($inv) {
-                    $inv->decrement('stock_quantity', (int)$item->quantity);
-                }
+            if (JobOrderItemController::isEffectivelyRecommendation($item)) {
+                continue;
             }
-
-            // Deduct any service inclusions
-            $service = \App\Models\Service::whereRaw('LOWER(name) = ?', [strtolower(trim($item->description))])->first();
-            if ($service && !empty($service->inclusions)) {
-                $incs = is_array($service->inclusions) ? $service->inclusions : (json_decode($service->inclusions, true) ?: []);
-                foreach ($incs as $inc) {
-                    $incInvId = $inc['inventory_id'] ?? null;
-                    if (!$incInvId && !empty($inc['name'])) {
-                        $matchInv = \App\Models\Inventory::whereRaw('LOWER(name) = ?', [strtolower(trim($inc['name']))])->first();
-                        if ($matchInv) $incInvId = $matchInv->id;
-                    }
-                    if ($incInvId) {
-                        $incInv = \App\Models\Inventory::find($incInvId);
-                        if ($incInv) {
-                            $qty = (int)($inc['quantity'] ?? 1) * (int)$item->quantity;
-                            $incInv->decrement('stock_quantity', $qty);
-                        }
-                    }
-                }
-            }
+            $hasSeparateChildren = JobOrderItemController::getIncludedChildItems($item)->isNotEmpty();
+            JobOrderItemController::adjustStockForItem($item, 'deduct', !$hasSeparateChildren);
         }
     }
 
     public function destroy(JobOrder $jobOrder)
     {
+        if ($jobOrder->status !== 'cancelled') {
+            self::restoreJobOrderInventoryStock($jobOrder);
+        }
         $jobOrder->delete();
 
         return response()->json(null, 204);

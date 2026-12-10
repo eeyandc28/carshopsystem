@@ -134,38 +134,43 @@ router.get('/:id/movements', async (req, res) => {
                     }
                 }
 
-                deliveryItems = dItems.map(di => {
-                    const d = deliveriesMap[di.delivery_id] || {};
-                    const supplierName = suppliersMap[d.supplier_id] || 'Supplier';
-                    return {
-                        id: 'DI-' + di.id,
-                        transaction_type: 'IN',
-                        reference_type: 'Delivery',
-                        reference_id: d.delivery_number || `DLV-${di.delivery_id}`,
-                        reference_label: supplierName,
-                        quantity: parseInt(di.quantity_received) || 0,
-                        unit_cost: parseFloat(di.unit_cost) || 0,
-                        notes: d.reference_number ? `DR: ${d.reference_number}` : (d.notes || null),
-                        created_at: d.received_date ? `${d.received_date}T00:00:00Z` : di.created_at,
-                    };
-                });
+                deliveryItems = dItems
+                    .filter(di => {
+                        const d = deliveriesMap[di.delivery_id];
+                        return !d || d.status === 'received';
+                    })
+                    .map(di => {
+                        const d = deliveriesMap[di.delivery_id] || {};
+                        const supplierName = suppliersMap[d.supplier_id] || 'Supplier';
+                        return {
+                            id: 'DI-' + di.id,
+                            transaction_type: 'IN',
+                            reference_type: 'Delivery',
+                            reference_id: d.delivery_number || `DLV-${di.delivery_id}`,
+                            reference_label: supplierName,
+                            quantity: parseInt(di.quantity_received) || 0,
+                            unit_cost: parseFloat(di.unit_cost) || 0,
+                            notes: d.reference_number ? `DR: ${d.reference_number}` : (d.notes || null),
+                            created_at: d.received_date ? `${d.received_date}T00:00:00Z` : di.created_at,
+                        };
+                    });
             }
         } catch (e) {
             console.error('Fetch delivery items error:', e);
         }
 
-        // 3. Fetch job order items OUT
+        // 3. Fetch job order items OUT (all item_types linked to inventory, excluding cancelled & Recommendation)
         let jobOrderItems = [];
         try {
             const { data: joItems, error: joErr } = await supabase
                 .from('job_order_items')
                 .select('*')
-                .eq('inventory_id', invId)
-                .eq('item_type', 'part');
+                .eq('inventory_id', invId);
 
             if (!joErr && joItems && joItems.length > 0) {
                 const joIds = [...new Set(joItems.map(ji => ji.job_order_id).filter(Boolean))];
                 let joMap = {};
+                let orderItemsMap = {};
                 if (joIds.length > 0) {
                     const { data: joList } = await supabase
                         .from('job_orders')
@@ -174,28 +179,62 @@ router.get('/:id/movements', async (req, res) => {
                     if (joList) {
                         joList.forEach(jo => { joMap[jo.id] = jo; });
                     }
+                    const { data: allOrderItems } = await supabase
+                        .from('job_order_items')
+                        .select('id, job_order_id, description, category')
+                        .in('job_order_id', joIds);
+                    (allOrderItems || []).forEach(oi => {
+                        if (!orderItemsMap[oi.job_order_id]) orderItemsMap[oi.job_order_id] = [];
+                        orderItemsMap[oi.job_order_id].push(oi);
+                    });
                 }
 
-                jobOrderItems = joItems.map(ji => {
-                    const jo = joMap[ji.job_order_id] || {};
-                    return {
-                        id: 'JI-' + ji.id,
-                        transaction_type: 'OUT',
-                        reference_type: 'Job Order',
-                        reference_id: jo.job_order_number || `JO-${ji.job_order_id}`,
-                        reference_label: 'Customer Work',
-                        quantity: parseInt(ji.quantity) || 0,
-                        unit_cost: parseFloat(ji.unit_price) || 0,
-                        notes: ji.description || null,
-                        created_at: ji.created_at,
-                    };
-                });
+                const extractCat = (it) => {
+                    if (it.category) return String(it.category).trim().toLowerCase();
+                    const m = String(it.description || '').match(/<!--CATEGORY:(.*?)-->/s);
+                    if (m && m[1]) {
+                        try { return String(JSON.parse(m[1])).trim().toLowerCase(); } catch { return m[1].trim().toLowerCase(); }
+                    }
+                    return '';
+                };
+                const cleanItemDesc = (d) => String(d || '').replace(/\n?<!--(?:CONDITION|CATEGORY):.*?-->/gs, '').trim();
+
+                jobOrderItems = joItems
+                    .filter(ji => {
+                        const jo = joMap[ji.job_order_id];
+                        if (jo && (jo.status === 'cancelled' || jo.deleted_at)) return false;
+                        if (extractCat(ji) === 'recommendation') return false;
+                        const cleanD = cleanItemDesc(ji.description);
+                        const pm = cleanD.match(/[(\[]Included with (.+)[)\]]\s*$/i);
+                        if (pm) {
+                            const parentName = pm[1].trim().toLowerCase();
+                            const parent = (orderItemsMap[ji.job_order_id] || []).find(
+                                s => String(s.id) !== String(ji.id) && cleanItemDesc(s.description).toLowerCase() === parentName
+                            );
+                            if (parent && extractCat(parent) === 'recommendation') return false;
+                        }
+                        return true;
+                    })
+                    .map(ji => {
+                        const jo = joMap[ji.job_order_id] || {};
+                        return {
+                            id: 'JI-' + ji.id,
+                            transaction_type: 'OUT',
+                            reference_type: 'Job Order',
+                            reference_id: jo.job_order_number || `JO-${ji.job_order_id}`,
+                            reference_label: 'Customer Work',
+                            quantity: Math.round(parseFloat(ji.quantity)) || 0,
+                            unit_cost: parseFloat(ji.unit_price) || 0,
+                            notes: cleanItemDesc(ji.description) || null,
+                            created_at: ji.created_at,
+                        };
+                    });
             }
         } catch (e) {
             console.error('Fetch job order items error:', e);
         }
 
-        // 4. Fetch manual stock movements if any
+        // 4. Fetch manual stock movements (exclude JobOrder/JobOrderReturn already derived from job_order_items)
         let manualMovements = [];
         try {
             const { data: mMovements } = await supabase
@@ -204,17 +243,19 @@ router.get('/:id/movements', async (req, res) => {
                 .eq('inventory_id', invId);
 
             if (mMovements && mMovements.length > 0) {
-                manualMovements = mMovements.map(m => ({
-                    id: 'SM-' + m.id,
-                    transaction_type: m.transaction_type,
-                    reference_type: m.reference_type || 'Adjustment',
-                    reference_id: m.reference_id || 'MANUAL',
-                    reference_label: m.reference_label || 'Adjustment',
-                    quantity: parseInt(m.quantity) || 0,
-                    unit_cost: parseFloat(m.unit_cost) || 0,
-                    notes: m.notes || null,
-                    created_at: m.created_at,
-                }));
+                manualMovements = mMovements
+                    .filter(m => !['JobOrder', 'JobOrderReturn'].includes(m.reference_type))
+                    .map(m => ({
+                        id: 'SM-' + m.id,
+                        transaction_type: m.transaction_type,
+                        reference_type: m.reference_type || 'Adjustment',
+                        reference_id: m.reference_id || 'MANUAL',
+                        reference_label: m.reference_label || 'Adjustment',
+                        quantity: parseInt(m.quantity) || 0,
+                        unit_cost: parseFloat(m.unit_cost) || 0,
+                        notes: m.notes || null,
+                        created_at: m.created_at,
+                    }));
             }
         } catch (e) {
             // ignore

@@ -324,6 +324,7 @@ export function buildPaymentReceiptHtml(params) {
         vehicle = {},
         terms = '',
         items = [],
+        allowEmpty = false,
         totalBill = 0,
         discount = 0,
         withholding = 0,
@@ -338,7 +339,7 @@ export function buildPaymentReceiptHtml(params) {
     const isCharge = !isCash;
 
     // Items list + padding rows
-    const lines = items.length > 0 ? items : [
+    const lines = items.length > 0 ? items : allowEmpty ? [] : [
         {
             description: `Automotive Service & Repair - Job Order #${poNo || siNo}`,
             quantity: 1,
@@ -432,6 +433,9 @@ export function buildPaymentReceiptHtml(params) {
             itemRows += `<tr class="cat-sub"><td colspan="3">${esc(bucket.label)} Subtotal</td><td class="r">${fmtMoney(bucketSubtotal)}</td></tr>`;
             renderedRowCount += 1;
         });
+    } else if (lines.length === 0) {
+        itemRows = '<tr><td colspan="4" class="c" style="color: #666;">No required parts or services recorded.</td></tr>';
+        renderedRowCount = 1;
     } else {
         itemRows = lines.map(renderLineRow).join('');
         renderedRowCount = lines.length;

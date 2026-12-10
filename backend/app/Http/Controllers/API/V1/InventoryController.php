@@ -80,9 +80,10 @@ class InventoryController extends Controller
     {
         $inventory = Inventory::findOrFail($id);
 
-        // ── Deliveries IN ────────────────────────────────────────────────────
+        // ── Deliveries IN (received only) ────────────────────────────────────
         $deliveryItems = DeliveryItem::with('delivery.supplier')
             ->where('inventory_id', $id)
+            ->whereHas('delivery', fn($q) => $q->where('status', 'received'))
             ->when($request->start_date, fn($q) => $q->whereHas('delivery', fn($q2) =>
                 $q2->whereDate('received_date', '>=', $request->start_date)
             ))
@@ -107,7 +108,7 @@ class InventoryController extends Controller
 
             ]);
 
-        // ── Job Order Items OUT ───────────────────────────────────────────────
+        // ── Job Order Items OUT (excluding cancelled orders & Recommendation items) ──
         $directJoItems = JobOrderItem::with('jobOrder.vehicle.customer')
             ->where('inventory_id', $id)
             ->whereHas('jobOrder', fn($q) => $q->where('status', '!=', 'cancelled'))
@@ -118,19 +119,20 @@ class InventoryController extends Controller
                 $q2->whereDate('created_at', '<=', $request->end_date)
             ))
             ->get()
+            ->reject(fn($ji) => JobOrderItemController::isEffectivelyRecommendation($ji))
             ->map(fn($ji) => [
                 'id'               => 'JI-' . $ji->id,
                 'transaction_type' => 'OUT',
                 'reference_type'   => 'Job Order',
                 'reference_id'     => $ji->jobOrder->job_order_number ?? ('JO-' . $ji->job_order_id),
                 'reference_label'  => $ji->jobOrder?->vehicle?->customer?->full_name ?? 'Customer',
-                'quantity'         => (int) $ji->quantity,
+                'quantity'         => (int) round((float) $ji->quantity),
                 'unit_cost'        => (float) $ji->unit_price,
                 'notes'            => $ji->description ?? null,
                 'created_at'       => $ji->created_at->toDateTimeString(),
             ]);
 
-        // Service Inclusions OUT
+        // Service Inclusions OUT (only when no separate child inclusion rows exist on the job order)
         $servicesWithThisInv = Service::all()->filter(function($srv) use ($inventory) {
             $incs = is_array($srv->inclusions) ? $srv->inclusions : (json_decode($srv->inclusions, true) ?: []);
             foreach ($incs as $inc) {
@@ -155,7 +157,9 @@ class InventoryController extends Controller
                     $q2->whereDate('created_at', '<=', $request->end_date)
                 ))
                 ->get()
-                ->filter(fn($ji) => in_array(strtolower(trim($ji->description)), $serviceNames));
+                ->filter(fn($ji) => in_array(strtolower(trim($ji->description)), $serviceNames))
+                ->reject(fn($ji) => JobOrderItemController::isEffectivelyRecommendation($ji))
+                ->reject(fn($ji) => JobOrderItemController::getIncludedChildItems($ji)->isNotEmpty());
 
             foreach ($svcItems as $ji) {
                 $srv = $servicesWithThisInv->first(fn($s) => strtolower(trim($s->name)) === strtolower(trim($ji->description)));

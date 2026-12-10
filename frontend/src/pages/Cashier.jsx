@@ -127,10 +127,12 @@ export default function Cashier() {
 
     const printReceipt = async (order, amountPaid = 0, method = 'Cash', appliedDiscount = 0, refNo = '') => {
         let items = [];
+        let loadedItemsFromApi = false;
         try {
             const itemsRes = await api.get(`/job-orders/${order.id}/items`);
             if (itemsRes.data?.data && Array.isArray(itemsRes.data.data)) {
-                items = itemsRes.data.data.map(item => ({
+                loadedItemsFromApi = true;
+                const mapped = itemsRes.data.data.map(item => ({
                     description: item.description || 'Service / Part item',
                     category: item.category || '',
                     quantity: parseFloat(item.quantity) || 1,
@@ -138,12 +140,35 @@ export default function Cashier() {
                     amount: parseFloat(item.total_price || (item.quantity * item.unit_price)) || 0,
                     included: (parseFloat(item.unit_price || 0) === 0) && (item.description || '').toLowerCase().includes('included')
                 }));
+
+                // Group included children under their parent item, then keep only Required category charges
+                const grouped = [];
+                let lastGroup = null;
+                mapped.forEach((l) => {
+                    if (l.included) {
+                        const m = (l.description || '').match(/\(Included with (.+)\)\s*$/i);
+                        const parentName = m ? m[1].trim().toLowerCase() : null;
+                        const target = (parentName && grouped.find(g => (g.item.description || '').trim().toLowerCase() === parentName)) || lastGroup;
+                        if (target) {
+                            target.children.push({ ...l, child: true });
+                            return;
+                        }
+                    }
+                    lastGroup = { item: l, children: [] };
+                    grouped.push(lastGroup);
+                });
+
+                items = grouped
+                    .filter(g => String(g.item.category || '').trim().toLowerCase() === 'required')
+                    .flatMap(g => [g.item, ...g.children]);
             }
         } catch (err) {
             console.warn('Could not load order items for receipt, fallback to summary', err);
         }
 
-        const total = parseFloat(order.actual_cost || order.estimated_cost) || 0;
+        const total = loadedItemsFromApi
+            ? items.reduce((sum, l) => sum + (l.included ? 0 : (parseFloat(l.amount) || 0)), 0)
+            : (parseFloat(order.actual_cost || order.estimated_cost) || 0);
         const prevDisc = parseFloat(order.discount) || 0;
         const totalDisc = prevDisc + (parseFloat(appliedDiscount) || 0);
         const prevPaid = parseFloat(order.amount_paid) || 0;
@@ -164,6 +189,7 @@ export default function Cashier() {
             vehicle: order.vehicle || {},
             terms: method || 'Cash',
             items: items,
+            allowEmpty: loadedItemsFromApi,
             totalBill: total,
             discount: totalDisc,
             withholding: 0,

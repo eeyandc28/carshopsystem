@@ -175,4 +175,121 @@ router.get('/:id', async (req, res) => {
     }
 });
 
+// PUT / PATCH /api/v1/deliveries/:id - Update delivery and reconcile inventory stock
+const updateDeliveryHandler = async (req, res) => {
+    try {
+        const { supplier_id, received_date, reference_number, notes, status, items } = req.body;
+        const { data: existing, error: fetchErr } = await supabase
+            .from('deliveries')
+            .select('*, items:delivery_items(*)')
+            .eq('id', req.params.id)
+            .single();
+
+        if (fetchErr || !existing) {
+            return res.status(404).json({ message: 'Delivery not found' });
+        }
+
+        // 1. Reverse old stock if previously received
+        if (existing.status === 'received') {
+            for (const oldItem of (existing.items || [])) {
+                const { data: inv } = await supabase
+                    .from('inventories')
+                    .select('stock_quantity')
+                    .eq('id', oldItem.inventory_id)
+                    .single();
+                if (inv) {
+                    const nextStock = (parseInt(inv.stock_quantity, 10) || 0) - (parseInt(oldItem.quantity_received, 10) || 0);
+                    await supabase.from('inventories').update({ stock_quantity: nextStock }).eq('id', oldItem.inventory_id);
+                }
+            }
+        }
+
+        // 2. Replace line items
+        await supabase.from('delivery_items').delete().eq('delivery_id', req.params.id);
+
+        const nextStatus = status || existing.status || 'received';
+        const { data: updated, error: updErr } = await supabase
+            .from('deliveries')
+            .update({
+                supplier_id: supplier_id !== undefined ? (supplier_id || null) : existing.supplier_id,
+                received_date: received_date || existing.received_date,
+                reference_number: reference_number !== undefined ? (reference_number || null) : existing.reference_number,
+                notes: notes !== undefined ? (notes || null) : existing.notes,
+                status: nextStatus,
+                updated_at: new Date().toISOString()
+            })
+            .eq('id', req.params.id)
+            .select('*')
+            .single();
+
+        if (updErr) throw updErr;
+
+        if (Array.isArray(items) && items.length > 0) {
+            const lineItems = items.map(item => ({
+                delivery_id: updated.id,
+                inventory_id: item.inventory_id,
+                quantity_received: item.quantity_received,
+                unit_cost: item.unit_cost,
+                total_cost: (parseFloat(item.quantity_received) || 0) * (parseFloat(item.unit_cost) || 0)
+            }));
+            const { error: insErr } = await supabase.from('delivery_items').insert(lineItems);
+            if (insErr) throw insErr;
+
+            if (nextStatus === 'received') {
+                for (const item of items) {
+                    const { data: inv } = await supabase
+                        .from('inventories')
+                        .select('stock_quantity')
+                        .eq('id', item.inventory_id)
+                        .single();
+                    if (inv) {
+                        const nextStock = (parseInt(inv.stock_quantity, 10) || 0) + (parseInt(item.quantity_received, 10) || 0);
+                        await supabase.from('inventories').update({ stock_quantity: nextStock }).eq('id', item.inventory_id);
+                    }
+                }
+            }
+        }
+
+        res.json(updated);
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to update delivery', error: err.message });
+    }
+};
+router.put('/:id', updateDeliveryHandler);
+router.patch('/:id', updateDeliveryHandler);
+
+// DELETE /api/v1/deliveries/:id - Reverse stock if received, then delete
+router.delete('/:id', async (req, res) => {
+    try {
+        const { data: existing } = await supabase
+            .from('deliveries')
+            .select('*, items:delivery_items(*)')
+            .eq('id', req.params.id)
+            .single();
+
+        if (!existing) return res.status(404).json({ message: 'Delivery not found' });
+
+        if (existing.status === 'received') {
+            for (const oldItem of (existing.items || [])) {
+                const { data: inv } = await supabase
+                    .from('inventories')
+                    .select('stock_quantity')
+                    .eq('id', oldItem.inventory_id)
+                    .single();
+                if (inv) {
+                    const nextStock = (parseInt(inv.stock_quantity, 10) || 0) - (parseInt(oldItem.quantity_received, 10) || 0);
+                    await supabase.from('inventories').update({ stock_quantity: nextStock }).eq('id', oldItem.inventory_id);
+                }
+            }
+        }
+
+        await supabase.from('delivery_items').delete().eq('delivery_id', req.params.id);
+        await supabase.from('deliveries').delete().eq('id', req.params.id);
+
+        res.status(204).send();
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to delete delivery', error: err.message });
+    }
+});
+
 module.exports = router;
