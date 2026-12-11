@@ -288,11 +288,11 @@ router.patch('/:id', async (req, res) => {
 
         if (error) throw error;
 
-        // Reconcile inventory if transitioning to/from cancelled
-        if (existingOrder.status !== 'cancelled' && data.status === 'cancelled') {
-            await adjustJobOrderInventoryStock(req.params.id, 'restore');
-        } else if (existingOrder.status === 'cancelled' && data.status !== 'cancelled') {
+        // Deduct inventory for Required items ONLY when status transitions to 'released'
+        if (existingOrder.status !== 'released' && data.status === 'released') {
             await adjustJobOrderInventoryStock(req.params.id, 'deduct');
+        } else if (existingOrder.status === 'released' && data.status === 'cancelled') {
+            await adjustJobOrderInventoryStock(req.params.id, 'restore');
         }
 
         const unpacked = unpackRecommendation(data);
@@ -336,8 +336,6 @@ router.post('/:id/cancel', async (req, res) => {
         if (existingOrder.status !== 'pending') {
             return res.status(422).json({ message: 'Only pending job orders can be cancelled.' });
         }
-
-        await adjustJobOrderInventoryStock(req.params.id, 'restore');
 
         const cancelUpdates = {
             status: 'cancelled',
@@ -384,7 +382,7 @@ router.delete('/:id', async (req, res) => {
             .eq('id', req.params.id)
             .single();
 
-        if (existingOrder && existingOrder.status !== 'cancelled') {
+        if (existingOrder && existingOrder.status === 'released') {
             await adjustJobOrderInventoryStock(req.params.id, 'restore');
         }
 
@@ -470,6 +468,10 @@ router.get('/:id/items', async (req, res) => {
     }
 });
 
+function isRequiredCategory(category) {
+    return String(category || '').trim().toLowerCase() === 'required';
+}
+
 function isRecommendationCategory(category) {
     return String(category || '').trim().toLowerCase() === 'recommendation';
 }
@@ -520,6 +522,23 @@ async function getIncludedChildItemsForOrder(jobOrderId, parentItem) {
             const d = String(i.description || '').toLowerCase();
             return d.includes(`(included with ${parentClean})`) || d.includes(`[included with ${parentClean}]`);
         });
+}
+
+async function isItemEffectivelyRequired(item) {
+    if (isRequiredCategory(item.category)) return true;
+    const parentName = getParentNameFromChildDescription(item.description);
+    if (!parentName) return false;
+
+    const { data: siblings } = await supabase
+        .from('job_order_items')
+        .select('*')
+        .eq('job_order_id', item.job_order_id);
+
+    const parent = (siblings || [])
+        .map(unpackItemMeta)
+        .find((s) => String(s.id) !== String(item.id) && String(s.description || '').trim().toLowerCase() === parentName);
+
+    return !!(parent && isRequiredCategory(parent.category));
 }
 
 async function isItemEffectivelyRecommendation(item) {
@@ -573,8 +592,9 @@ async function adjustStockQuantity(inventoryId, delta, jobOrderId, notes) {
     }
 }
 
-async function adjustStockForItem(item, direction, includeCatalogInclusions = true) {
-    const qty = Math.max(0, Math.round(parseFloat(item.quantity) || 0));
+async function adjustStockForItem(item, direction, includeCatalogInclusions = true, overrideQty = null) {
+    const effectiveQty = overrideQty !== null ? parseFloat(overrideQty) || 0 : parseFloat(item.quantity) || 0;
+    const qty = Math.max(0, Math.round(effectiveQty));
     const sign = direction === 'deduct' ? -1 : 1;
     const invId = await resolveInventoryId(item.inventory_id, item.description);
 
@@ -588,7 +608,7 @@ async function adjustStockForItem(item, direction, includeCatalogInclusions = tr
         await adjustStockQuantity(invId, sign * qty, item.job_order_id);
     }
 
-    if (includeCatalogInclusions && !isChildInclusionDescription(item.description)) {
+    if (includeCatalogInclusions && !isChildInclusionDescription(item.description) && effectiveQty > 0) {
         const cleanDesc = String(item.description || '').trim().toLowerCase();
         const { data: services } = await supabase
             .from('services')
@@ -610,7 +630,7 @@ async function adjustStockForItem(item, direction, includeCatalogInclusions = tr
             if (Array.isArray(incs)) {
                 for (const inc of incs) {
                     const incInvId = await resolveInventoryId(inc.inventory_id || null, inc.name || '');
-                    const incQty = Math.max(0, Math.round((parseFloat(inc.quantity) || 1) * Math.max(1, parseFloat(item.quantity) || 1)));
+                    const incQty = Math.max(0, Math.round((parseFloat(inc.quantity) || 1) * effectiveQty));
                     if (incInvId && incQty > 0) {
                         await adjustStockQuantity(incInvId, sign * incQty, item.job_order_id);
                     }
@@ -628,7 +648,7 @@ async function adjustJobOrderInventoryStock(jobOrderId, direction) {
 
     const items = (rawItems || []).map(unpackItemMeta);
     for (const item of items) {
-        if (await isItemEffectivelyRecommendation(item)) continue;
+        if (!(await isItemEffectivelyRequired(item))) continue;
         const children = await getIncludedChildItemsForOrder(jobOrderId, item);
         await adjustStockForItem(item, direction, children.length === 0);
     }
@@ -697,14 +717,18 @@ router.post('/:id/items', async (req, res) => {
         if (error) throw error;
 
         const unpackedItem = unpackItemMeta(item);
-        const isRec =
-            isRecommendationCategory(category) ||
-            isRecommendationCategory(parent_category) ||
-            (await isItemEffectivelyRecommendation(unpackedItem));
 
-        // Deduct inventory for ANY inventory-linked item (regardless of item_type) unless Recommendation or cancelled
-        if ((!jobOrder || jobOrder.status !== 'cancelled') && !isRec) {
-            await adjustStockForItem(unpackedItem, 'deduct', !has_child_inclusions);
+        // Inventory is deducted ONLY when the job order is already released and the item is Required.
+        // For non-released orders, deduction happens once the job order status becomes 'released'.
+        if (jobOrder && jobOrder.status === 'released') {
+            const isReq =
+                isRequiredCategory(category) ||
+                isRequiredCategory(parent_category) ||
+                (await isItemEffectivelyRequired(unpackedItem));
+
+            if (isReq) {
+                await adjustStockForItem(unpackedItem, 'deduct', !has_child_inclusions);
+            }
         }
 
         // Update actual_cost in job_orders
@@ -729,14 +753,6 @@ router.post('/:id/items', async (req, res) => {
 // PATCH /job-orders/items/:itemId
 router.patch('/items/:itemId', async (req, res) => {
     try {
-        const updates = {};
-        if (req.body.condition !== undefined) updates.condition = req.body.condition || null;
-        if (req.body.category !== undefined) updates.category = req.body.category || null;
-
-        if (Object.keys(updates).length === 0) {
-            return res.status(400).json({ message: 'No fields to update' });
-        }
-
         const { data: existingBefore } = await supabase
             .from('job_order_items')
             .select('*')
@@ -745,7 +761,35 @@ router.patch('/items/:itemId', async (req, res) => {
 
         if (!existingBefore) return res.status(404).json({ message: 'Item not found' });
         const beforeMeta = unpackItemMeta(existingBefore);
-        const wasRecommendation = isRecommendationCategory(beforeMeta.category);
+
+        const { data: jobOrder } = await supabase
+            .from('job_orders')
+            .select('id, status, payment_status')
+            .eq('id', beforeMeta.job_order_id)
+            .single();
+
+        const updates = {};
+        let parsedQty = null;
+        if (req.body.condition !== undefined) updates.condition = req.body.condition || null;
+        if (req.body.category !== undefined) updates.category = req.body.category || null;
+        if (req.body.quantity !== undefined) {
+            if (jobOrder && jobOrder.payment_status === 'paid') {
+                return res.status(422).json({ message: 'Cannot edit item quantity on a paid job order.' });
+            }
+            parsedQty = parseFloat(req.body.quantity);
+            if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+                return res.status(422).json({ message: 'Quantity must be greater than 0.' });
+            }
+            updates.quantity = parsedQty;
+            updates.total_price = Number((parsedQty * (parseFloat(existingBefore.unit_price) || 0)).toFixed(2));
+        }
+
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).json({ message: 'No fields to update' });
+        }
+
+        const wasRequired = await isItemEffectivelyRequired(beforeMeta);
+        const oldQty = parseFloat(beforeMeta.quantity) || 0;
 
         let { data: item, error } = await supabase
             .from('job_order_items')
@@ -759,10 +803,17 @@ router.patch('/items/:itemId', async (req, res) => {
                 condition: req.body.condition !== undefined ? (req.body.condition || null) : beforeMeta.condition,
                 category: req.body.category !== undefined ? (req.body.category || null) : beforeMeta.category
             };
+            const fallbackUpdate = {
+                description: packItemMetaIntoDescription(beforeMeta.description, nextMeta)
+            };
+            if (updates.quantity !== undefined) {
+                fallbackUpdate.quantity = updates.quantity;
+                fallbackUpdate.total_price = updates.total_price;
+            }
 
             ({ data: item, error } = await supabase
                 .from('job_order_items')
-                .update({ description: packItemMetaIntoDescription(beforeMeta.description, nextMeta) })
+                .update(fallbackUpdate)
                 .eq('id', req.params.itemId)
                 .select()
                 .single());
@@ -771,21 +822,42 @@ router.patch('/items/:itemId', async (req, res) => {
         if (error) throw error;
         const unpackedAfter = unpackItemMeta(item);
 
-        // Reconcile inventory when switching between Recommendation <-> Required/Charged
-        if (req.body.category !== undefined) {
-            const { data: jobOrder } = await supabase
-                .from('job_orders')
-                .select('status')
-                .eq('id', unpackedAfter.job_order_id)
-                .single();
+        // Update actual_cost in job_orders whenever quantity changed
+        if (req.body.quantity !== undefined) {
+            const { data: allItems } = await supabase
+                .from('job_order_items')
+                .select('total_price')
+                .eq('job_order_id', unpackedAfter.job_order_id);
 
-            const isNowRecommendation = isRecommendationCategory(unpackedAfter.category);
-            if ((!jobOrder || jobOrder.status !== 'cancelled') && wasRecommendation !== isNowRecommendation) {
-                const direction = isNowRecommendation ? 'restore' : 'deduct';
-                const childItems = await getIncludedChildItemsForOrder(unpackedAfter.job_order_id, unpackedAfter);
-                await adjustStockForItem(unpackedAfter, direction, childItems.length === 0);
+            const totalActualCost = (allItems || []).reduce((sum, i) => sum + (parseFloat(i.total_price) || 0), 0);
+            await supabase
+                .from('job_orders')
+                .update({ actual_cost: totalActualCost })
+                .eq('id', unpackedAfter.job_order_id);
+        }
+
+        // Reconcile inventory ONLY if the job order is already released
+        if (jobOrder && jobOrder.status === 'released' && (req.body.category !== undefined || req.body.quantity !== undefined)) {
+            const isNowRequired = await isItemEffectivelyRequired(unpackedAfter);
+            const newQty = parseFloat(unpackedAfter.quantity) || 0;
+            const childItems = await getIncludedChildItemsForOrder(unpackedAfter.job_order_id, unpackedAfter);
+
+            if (!wasRequired && isNowRequired) {
+                await adjustStockForItem(unpackedAfter, 'deduct', childItems.length === 0, newQty);
                 for (const child of childItems) {
-                    await adjustStockForItem(child, direction, false);
+                    await adjustStockForItem(child, 'deduct', false);
+                }
+            } else if (wasRequired && !isNowRequired) {
+                await adjustStockForItem(unpackedAfter, 'restore', childItems.length === 0, oldQty);
+                for (const child of childItems) {
+                    await adjustStockForItem(child, 'restore', false);
+                }
+            } else if (wasRequired && isNowRequired && oldQty !== newQty) {
+                const delta = newQty - oldQty;
+                if (delta > 0) {
+                    await adjustStockForItem(unpackedAfter, 'deduct', childItems.length === 0, delta);
+                } else if (delta < 0) {
+                    await adjustStockForItem(unpackedAfter, 'restore', childItems.length === 0, Math.abs(delta));
                 }
             }
         }
@@ -818,7 +890,8 @@ router.delete('/items/:itemId', async (req, res) => {
             return res.status(422).json({ message: 'Cannot remove items from a paid job order.' });
         }
 
-        const shouldRestoreStock = (!jobOrder || jobOrder.status !== 'cancelled') && !(await isItemEffectivelyRecommendation(item));
+        // Only restore stock if the job order was released (when Required items were deducted)
+        const shouldRestoreStock = !!(jobOrder && jobOrder.status === 'released') && (await isItemEffectivelyRequired(item));
         const includedChildItems = await getIncludedChildItemsForOrder(item.job_order_id, item);
 
         // 1. Restore parent item stock (and catalog inclusions only if no separate child rows exist)
@@ -828,7 +901,7 @@ router.delete('/items/:itemId', async (req, res) => {
 
         // 2. Cascade delete child inclusion rows & restore their stock if applicable
         for (const child of includedChildItems) {
-            if (shouldRestoreStock && !isRecommendationCategory(child.category)) {
+            if (shouldRestoreStock) {
                 await adjustStockForItem(child, 'restore', false);
             }
             await supabase.from('job_order_items').delete().eq('id', child.id);

@@ -90,20 +90,28 @@ class JobOrderController extends Controller
             $validated['estimated_completion'] = $validated['promised_at'];
         }
 
+        $previousStatus = $jobOrder->status;
+
         // If transitioning to cancelled
-        if (isset($validated['status']) && $validated['status'] === 'cancelled' && $jobOrder->status !== 'cancelled') {
+        if (isset($validated['status']) && $validated['status'] === 'cancelled' && $previousStatus !== 'cancelled') {
             $validated['cancelled_at'] = now();
-            self::restoreJobOrderInventoryStock($jobOrder);
+            if ($previousStatus === 'released') {
+                self::restoreJobOrderInventoryStock($jobOrder);
+            }
         }
 
         // If reopening from cancelled
-        if (isset($validated['status']) && $validated['status'] !== 'cancelled' && $jobOrder->status === 'cancelled') {
+        if (isset($validated['status']) && $validated['status'] !== 'cancelled' && $previousStatus === 'cancelled') {
             $validated['cancelled_at'] = null;
             $validated['cancellation_reason'] = null;
-            self::deductJobOrderInventoryStock($jobOrder);
         }
 
         $jobOrder->update($validated);
+
+        // Deduct inventory for Required items ONLY when status transitions to 'released'
+        if ($previousStatus !== 'released' && $jobOrder->status === 'released') {
+            self::deductJobOrderInventoryStock($jobOrder);
+        }
 
         return new JobOrderResource($jobOrder);
     }
@@ -120,10 +128,6 @@ class JobOrderController extends Controller
             ], 422);
         }
 
-        if ($jobOrder->status !== 'cancelled') {
-            self::restoreJobOrderInventoryStock($jobOrder);
-        }
-
         $jobOrder->update([
             'status' => 'cancelled',
             'cancellation_reason' => $validated['reason'] ?? 'Cancelled by user',
@@ -137,7 +141,7 @@ class JobOrderController extends Controller
     {
         $items = \App\Models\JobOrderItem::where('job_order_id', $jobOrder->id)->get();
         foreach ($items as $item) {
-            if (JobOrderItemController::isEffectivelyRecommendation($item)) {
+            if (!JobOrderItemController::isEffectivelyRequired($item)) {
                 continue;
             }
             $hasSeparateChildren = JobOrderItemController::getIncludedChildItems($item)->isNotEmpty();
@@ -149,7 +153,7 @@ class JobOrderController extends Controller
     {
         $items = \App\Models\JobOrderItem::where('job_order_id', $jobOrder->id)->get();
         foreach ($items as $item) {
-            if (JobOrderItemController::isEffectivelyRecommendation($item)) {
+            if (!JobOrderItemController::isEffectivelyRequired($item)) {
                 continue;
             }
             $hasSeparateChildren = JobOrderItemController::getIncludedChildItems($item)->isNotEmpty();
@@ -159,7 +163,7 @@ class JobOrderController extends Controller
 
     public function destroy(JobOrder $jobOrder)
     {
-        if ($jobOrder->status !== 'cancelled') {
+        if ($jobOrder->status === 'released') {
             self::restoreJobOrderInventoryStock($jobOrder);
         }
         $jobOrder->delete();

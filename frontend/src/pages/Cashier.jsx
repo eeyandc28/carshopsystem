@@ -158,9 +158,18 @@ export default function Cashier() {
                     grouped.push(lastGroup);
                 });
 
+                const stripIncluded = (d) =>
+                    String(d || '')
+                        .replace(/\s*[\(\[]Included with .+[\)\]]\s*$/i, '')
+                        .replace(/\s*\[Included\]\s*$/i, '')
+                        .trim();
+
                 items = grouped
                     .filter(g => String(g.item.category || '').trim().toLowerCase() === 'required')
-                    .flatMap(g => [g.item, ...g.children]);
+                    .flatMap(g => [
+                        { ...g.item, description: stripIncluded(g.item.description) },
+                        ...g.children.map(c => ({ ...c, description: stripIncluded(c.description) }))
+                    ]);
             }
         } catch (err) {
             console.warn('Could not load order items for receipt, fallback to summary', err);

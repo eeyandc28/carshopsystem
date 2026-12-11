@@ -4,20 +4,34 @@ import { yupResolver } from '@hookform/resolvers/yup';
 import * as yup from 'yup';
 import api from '../services/api';
 import { useNavigate, useParams } from 'react-router-dom';
-import { TruckIcon, ArrowLeftIcon } from '@heroicons/react/24/outline';
+import { TruckIcon, ArrowLeftIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import CameraCaptureInput from '../components/common/CameraCaptureInput';
+
+const extractErrorMessage = (error, fallback) => {
+    const data = error?.response?.data;
+    if (data?.errors && typeof data.errors === 'object') {
+        const firstFieldErrors = Object.values(data.errors).flat().filter(Boolean);
+        if (firstFieldErrors.length > 0) {
+            return firstFieldErrors.join(' ');
+        }
+    }
+    if (data?.message && data?.error && data.error !== data.message) {
+        return `${data.message}: ${data.error}`;
+    }
+    return data?.message || data?.error || error?.message || fallback;
+};
 
 const schema = yup.object({
     customer_id: yup.string().required('Customer is required'),
-    plate_number: yup.string().required('Plate number is required'),
-    vin: yup.string().required('VIN is required'),
-    brand: yup.string().required('Brand is required'),
-    model: yup.string().required('Model is required'),
+    plate_number: yup.string().trim().required('Plate number is required'),
+    vin: yup.string().nullable().transform((v) => (v == null ? '' : v.trim())),
+    brand: yup.string().trim().required('Brand is required'),
+    model: yup.string().trim().required('Model is required'),
     year: yup.number().typeError('Must be a number').required('Year is required'),
     transmission: yup.string().required('Transmission is required'),
     fuel_type: yup.string().required('Fuel type is required'),
     mileage: yup.number().typeError('Must be a number').required('Mileage is required'),
-    color: yup.string().required('Color is required'),
+    color: yup.string().trim().required('Color is required'),
 }).required();
 
 const EditVehicle = () => {
@@ -26,6 +40,7 @@ const EditVehicle = () => {
     const [loading, setLoading] = useState(false);
     const [fetching, setFetching] = useState(true);
     const [customers, setCustomers] = useState([]);
+    const [submitError, setSubmitError] = useState('');
 
     const { register, handleSubmit, formState: { errors }, reset } = useForm({
         resolver: yupResolver(schema)
@@ -64,11 +79,13 @@ const EditVehicle = () => {
 
     const onSubmit = async (data) => {
         setLoading(true);
+        setSubmitError('');
         try {
             await api.put(`/vehicles/${id}`, data);
             navigate('/vehicles');
         } catch (error) {
-            alert(error.response?.data?.message || 'Failed to update vehicle');
+            console.error('Failed to update vehicle', error);
+            setSubmitError(extractErrorMessage(error, 'Failed to update vehicle. Please check your entries and try again.'));
         } finally {
             setLoading(false);
         }
@@ -107,8 +124,8 @@ const EditVehicle = () => {
                             {errors.plate_number && <p className="mt-1 text-xs text-red-400">{errors.plate_number.message}</p>}
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-slate-300 mb-2">VIN</label>
-                            <input {...register('vin')} className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
+                            <label className="block text-sm font-medium text-slate-300 mb-2">VIN / Chassis Number (Optional)</label>
+                            <input {...register('vin')} className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" placeholder="Enter VIN (optional)" />
                             {errors.vin && <p className="mt-1 text-xs text-red-400">{errors.vin.message}</p>}
                         </div>
                     </div>
@@ -135,6 +152,7 @@ const EditVehicle = () => {
                             <select {...register('transmission')} className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all appearance-none">
                                 <option value="Manual">Manual</option>
                                 <option value="Automatic">Automatic</option>
+                                <option value="CVT">CVT</option>
                             </select>
                         </div>
                         <div>
@@ -163,6 +181,12 @@ const EditVehicle = () => {
                             hint="Capture updated vehicle exterior with camera or pick from gallery"
                         />
                     </div>
+                    {submitError && (
+                        <div className="flex items-start gap-3 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm">
+                            <ExclamationTriangleIcon className="h-5 w-5 text-red-400 shrink-0 mt-0.5" />
+                            <span>{submitError}</span>
+                        </div>
+                    )}
                     <div className="pt-6 border-t border-slate-800 flex justify-end space-x-4">
                         <button type="button" onClick={() => navigate(-1)} className="px-6 py-3 bg-slate-800 text-white rounded-xl hover:bg-slate-700 transition-all font-semibold">Cancel</button>
                         <button type="submit" disabled={loading} className="px-8 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all font-semibold shadow-lg shadow-blue-500/25 disabled:opacity-50">

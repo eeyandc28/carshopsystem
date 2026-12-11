@@ -11,6 +11,11 @@ use Illuminate\Http\Request;
 
 class JobOrderItemController extends Controller
 {
+    public static function isRequired(?string $category): bool
+    {
+        return strtolower(trim((string) $category)) === 'required';
+    }
+
     public static function isRecommendation(?string $category): bool
     {
         return strtolower(trim((string) $category)) === 'recommendation';
@@ -38,6 +43,20 @@ class JobOrderItemController extends Controller
                 ->first();
         }
         return null;
+    }
+
+    public static function isEffectivelyRequired(JobOrderItem $item): bool
+    {
+        if (self::isRequired($item->category)) {
+            return true;
+        }
+        if (self::isChildInclusionItem($item)) {
+            $parent = self::findParentItemForChild($item);
+            if ($parent && self::isRequired($parent->category)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static function isEffectivelyRecommendation(JobOrderItem $item): bool
@@ -83,9 +102,10 @@ class JobOrderItemController extends Controller
         return $invMatch ? (int) $invMatch->id : null;
     }
 
-    public static function adjustStockForItem(JobOrderItem $item, string $direction, bool $includeCatalogInclusions = true): void
+    public static function adjustStockForItem(JobOrderItem $item, string $direction, bool $includeCatalogInclusions = true, ?float $overrideQty = null): void
     {
-        $qty = max(0, (int) round((float) $item->quantity));
+        $effectiveQty = $overrideQty !== null ? (float) $overrideQty : (float) $item->quantity;
+        $qty = max(0, (int) round($effectiveQty));
         $invId = self::resolveInventoryId($item->inventory_id ? (int) $item->inventory_id : null, (string) $item->description);
 
         if ($invId && $qty > 0) {
@@ -103,7 +123,7 @@ class JobOrderItemController extends Controller
             }
         }
 
-        if ($includeCatalogInclusions && !self::isChildInclusionItem($item)) {
+        if ($includeCatalogInclusions && !self::isChildInclusionItem($item) && $effectiveQty > 0) {
             $service = Service::whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim((string) $item->description))])->first();
             if ($service && !empty($service->inclusions)) {
                 $inclusions = is_array($service->inclusions) ? $service->inclusions : (json_decode($service->inclusions, true) ?: []);
@@ -115,7 +135,7 @@ class JobOrderItemController extends Controller
                     if ($incInvId) {
                         $incInv = Inventory::find($incInvId);
                         if ($incInv) {
-                            $incQty = max(0, (int) round((float) ($inc['quantity'] ?? 1) * max(1, (float) $item->quantity)));
+                            $incQty = max(0, (int) round((float) ($inc['quantity'] ?? 1) * $effectiveQty));
                             if ($incQty > 0) {
                                 if ($direction === 'deduct') {
                                     $incInv->decrement('stock_quantity', $incQty);
@@ -179,17 +199,18 @@ class JobOrderItemController extends Controller
             'total_price' => $totalPrice,
         ]);
 
-        // Determine whether this item (or its parent, if it's an included child) is a Recommendation
-        $isRec = self::isRecommendation($validated['category'] ?? null)
-            || self::isRecommendation($validated['parent_category'] ?? null)
-            || self::isEffectivelyRecommendation($item);
+        // Inventory is deducted ONLY when the job order is already released and the item is Required
+        // (or an included child of a Required parent). For non-released orders, deduction happens
+        // when the job order status transitions to 'released'.
+        if ($jobOrder->status === 'released') {
+            $isReq = self::isRequired($validated['category'] ?? null)
+                || self::isRequired($validated['parent_category'] ?? null)
+                || self::isEffectivelyRequired($item);
 
-        // Deduct inventory ONLY when the job order is not cancelled and the charge is NOT a Recommendation.
-        // If child inclusion rows will be created separately (has_child_inclusions=true), skip deducting
-        // catalog inclusions on the parent so each child row deducts its own stock exactly once.
-        if ($jobOrder->status !== 'cancelled' && !$isRec) {
-            $deductCatalogInclusions = !($validated['has_child_inclusions'] ?? false);
-            self::adjustStockForItem($item, 'deduct', $deductCatalogInclusions);
+            if ($isReq) {
+                $deductCatalogInclusions = !($validated['has_child_inclusions'] ?? false);
+                self::adjustStockForItem($item, 'deduct', $deductCatalogInclusions);
+            }
         }
 
         // Update actual_cost in job order
@@ -209,9 +230,17 @@ class JobOrderItemController extends Controller
         $validated = $request->validate([
             'condition' => 'sometimes|nullable|string|max:100',
             'category' => 'sometimes|nullable|string|max:50',
+            'quantity' => 'sometimes|required|numeric|min:0.01',
         ]);
 
-        $wasRecommendation = self::isRecommendation($item->category);
+        if (array_key_exists('quantity', $validated) && $jobOrder->payment_status === 'paid') {
+            return response()->json([
+                'message' => 'Cannot edit item quantity on a paid job order.'
+            ], 422);
+        }
+
+        $wasRequired = self::isEffectivelyRequired($item);
+        $oldQty = (float) $item->quantity;
 
         $updates = [];
         if (array_key_exists('condition', $validated)) {
@@ -220,24 +249,43 @@ class JobOrderItemController extends Controller
         if (array_key_exists('category', $validated)) {
             $updates['category'] = $validated['category'] ?: null;
         }
+        if (array_key_exists('quantity', $validated)) {
+            $newQty = (float) $validated['quantity'];
+            $updates['quantity'] = $newQty;
+            $updates['total_price'] = round($newQty * (float) $item->unit_price, 2);
+        }
 
         if (!empty($updates)) {
             $item->update($updates);
         }
 
-        // Reconcile inventory when switching between Recommendation <-> Required/Charged on active job orders
-        if (array_key_exists('category', $validated) && $jobOrder->status !== 'cancelled') {
-            $isNowRecommendation = self::isRecommendation($item->category);
-            if ($wasRecommendation !== $isNowRecommendation) {
-                $direction = $isNowRecommendation ? 'restore' : 'deduct';
-                $childItems = self::getIncludedChildItems($item);
+        if (array_key_exists('quantity', $validated)) {
+            $totalActual = JobOrderItem::where('job_order_id', $jobOrder->id)->sum('total_price');
+            $jobOrder->update(['actual_cost' => $totalActual]);
+        }
 
-                // Adjust parent item (only adjust catalog inclusions directly if no separate child rows exist)
-                self::adjustStockForItem($item, $direction, $childItems->isEmpty());
+        // Reconcile inventory ONLY if the job order is already released
+        if ($jobOrder->status === 'released' && (array_key_exists('category', $validated) || array_key_exists('quantity', $validated))) {
+            $isNowRequired = self::isEffectivelyRequired($item);
+            $newQty = (float) $item->quantity;
+            $childItems = self::getIncludedChildItems($item);
 
-                // Adjust any separate included child rows belonging to this parent
+            if (!$wasRequired && $isNowRequired) {
+                self::adjustStockForItem($item, 'deduct', $childItems->isEmpty(), $newQty);
                 foreach ($childItems as $child) {
-                    self::adjustStockForItem($child, $direction, false);
+                    self::adjustStockForItem($child, 'deduct', false);
+                }
+            } elseif ($wasRequired && !$isNowRequired) {
+                self::adjustStockForItem($item, 'restore', $childItems->isEmpty(), $oldQty);
+                foreach ($childItems as $child) {
+                    self::adjustStockForItem($child, 'restore', false);
+                }
+            } elseif ($wasRequired && $isNowRequired && $oldQty !== $newQty) {
+                $delta = $newQty - $oldQty;
+                if ($delta > 0) {
+                    self::adjustStockForItem($item, 'deduct', $childItems->isEmpty(), $delta);
+                } elseif ($delta < 0) {
+                    self::adjustStockForItem($item, 'restore', $childItems->isEmpty(), abs($delta));
                 }
             }
         }
@@ -259,7 +307,8 @@ class JobOrderItemController extends Controller
             ], 422);
         }
 
-        $shouldRestoreStock = ($jobOrder->status !== 'cancelled') && !self::isEffectivelyRecommendation($item);
+        // Only restore stock if the job order was released (when Required items were deducted)
+        $shouldRestoreStock = ($jobOrder->status === 'released') && self::isEffectivelyRequired($item);
         $includedChildItems = self::getIncludedChildItems($item);
 
         // 1. Restore parent item stock (and catalog inclusions ONLY if no separate child rows exist)
@@ -269,7 +318,7 @@ class JobOrderItemController extends Controller
 
         // 2. Cascade delete any child package inclusions belonging to this item in the same job order
         foreach ($includedChildItems as $child) {
-            if ($shouldRestoreStock && !self::isRecommendation($child->category)) {
+            if ($shouldRestoreStock) {
                 self::adjustStockForItem($child, 'restore', false);
             }
             $child->delete();

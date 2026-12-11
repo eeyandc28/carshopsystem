@@ -80,6 +80,8 @@ const JobOrderDetails = () => {
     });
     const [savingConditionId, setSavingConditionId] = useState(null);
     const [savingCategoryId, setSavingCategoryId] = useState(null);
+    const [savingQtyId, setSavingQtyId] = useState(null);
+    const [qtyDrafts, setQtyDrafts] = useState({});
     const [descSearch, setDescSearch] = useState('');
     const [isDescOpen, setIsDescOpen] = useState(false);
     const [selectedServiceInclusions, setSelectedServiceInclusions] = useState([]);
@@ -307,6 +309,49 @@ const JobOrderDetails = () => {
         }
     };
 
+    const saveItemQuantity = async (item, rawValue) => {
+        const str = String(rawValue ?? '').trim();
+        const clearDraft = () => setQtyDrafts(prev => {
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+        });
+
+        const parsed = parseFloat(str);
+        const prevQty = parseFloat(item.quantity) || 1;
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            clearDraft();
+            return;
+        }
+        if (parsed === prevQty) {
+            clearDraft();
+            return;
+        }
+
+        const nextTotal = Number((parsed * (parseFloat(item.unit_price) || 0)).toFixed(2));
+        setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, quantity: parsed, total_price: nextTotal } : i));
+        setSavingQtyId(item.id);
+        try {
+            const res = await api.patch(`/job-orders/items/${item.id}`, { quantity: parsed });
+            const updated = res.data?.data;
+            setOrderItems(prev => prev.map(i => i.id === item.id ? {
+                ...i,
+                quantity: updated ? updated.quantity : parsed,
+                total_price: updated ? updated.total_price : nextTotal
+            } : i));
+            clearDraft();
+            fetchOrderDetails();
+            fetchInventory();
+        } catch (error) {
+            console.error('Failed to update item quantity', error);
+            setOrderItems(prev => prev.map(i => i.id === item.id ? { ...i, quantity: item.quantity, total_price: item.total_price } : i));
+            clearDraft();
+            alert(error.response?.data?.message || 'Failed to save quantity');
+        } finally {
+            setSavingQtyId(null);
+        }
+    };
+
     const deleteItem = (item) => {
         if (isOrderPaid) {
             alert('Cannot remove items from a paid job order.');
@@ -341,6 +386,7 @@ const JobOrderDetails = () => {
         try {
             await api.patch(`/job-orders/${id}`, { status: newStatus });
             fetchOrderDetails();
+            fetchInventory();
         } catch (error) {
             console.error('Failed to update status', error);
             alert(error.response?.data?.message || 'Failed to update status');
@@ -387,6 +433,13 @@ const JobOrderDetails = () => {
             setUpdating(false);
         }
     };
+
+    // Helper to strip "(Included with ...)" suffix for clean display while keeping DB link intact
+    const getDisplayDescription = (description) =>
+        String(description || '')
+            .replace(/\s*[\(\[]Included with .+[\)\]]\s*$/i, '')
+            .replace(/\s*\[Included\]\s*$/i, '')
+            .trim();
 
     // Helper to determine if an order item is a package inclusion (Php 0.00 charge)
     const isItemInclusion = (item) => {
@@ -832,7 +885,7 @@ const JobOrderDetails = () => {
             <tr>
                 <td class="text-center">${isIncluded ? '↳' : rowCount}</td>
                 <td>
-                    <strong>${item.description || 'N/A'}</strong>
+                    <strong>${escapeHtml(getDisplayDescription(item.description)) || 'N/A'}</strong>
                     ${isIncluded ? ' <span style="display: inline-block; font-size: 8.5px; font-weight: 700; color: #047857; background: #d1fae5; border: 1px solid #6ee7b7; padding: 0.5px 5px; border-radius: 9999px; margin-left: 6px;">INCLUDED</span>' : ''}
                 </td>
                 <td class="text-center">${parseFloat(item.quantity || 1).toFixed(2)}</td>
@@ -977,7 +1030,7 @@ const JobOrderDetails = () => {
             <tr>
                 <td class="text-center">${isIncluded ? '↳' : tempRowCount}</td>
                 <td>
-                    <strong>${item.description || 'N/A'}</strong>
+                    <strong>${escapeHtml(getDisplayDescription(item.description)) || 'N/A'}</strong>
                     ${isIncluded ? ' <span style="display: inline-block; font-size: 8.5px; font-weight: 700; color: #047857; background: #d1fae5; border: 1px solid #6ee7b7; padding: 0.5px 5px; border-radius: 9999px; margin-left: 6px;">INCLUDED</span>' : ''}
                 </td>
                 <td class="text-center">${(item.item_type || 'part').toUpperCase()}</td>
@@ -1091,7 +1144,7 @@ const JobOrderDetails = () => {
             <tr>
                 <td class="text-center">${isIncluded ? '↳' : rowIdx}</td>
                 <td>
-                    <strong>${item.description || 'N/A'}</strong>
+                    <strong>${escapeHtml(getDisplayDescription(item.description)) || 'N/A'}</strong>
                     ${isIncluded ? ' <span style="display: inline-block; font-size: 8.5px; font-weight: 700; color: #047857; background: #d1fae5; border: 1px solid #6ee7b7; padding: 0.5px 5px; border-radius: 9999px; margin-left: 6px;">INCLUDED</span>' : ''}
                 </td>
                 <td class="text-center">${(item.item_type || 'part').toUpperCase()}</td>
@@ -1202,7 +1255,7 @@ const JobOrderDetails = () => {
             return `
             <tr>
                 <td class="text-center">${isIncluded ? '↳' : cancelRowIdx}</td>
-                <td><strong>${item.description || 'N/A'} [VOID]</strong></td>
+                <td><strong>${escapeHtml(getDisplayDescription(item.description)) || 'N/A'} [VOID]</strong></td>
                 <td class="text-center">${(item.item_type || 'part').toUpperCase()}</td>
                 <td class="text-center">${item.quantity}</td>
                 <td class="text-right" style="color: #64748b; text-decoration: line-through;">Php ${parseFloat(item.unit_price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
@@ -1560,7 +1613,7 @@ const JobOrderDetails = () => {
                                         <th className="px-4 py-3 font-semibold">Description / Part</th>
                                         <th className="px-4 py-3 font-semibold w-40">Condition</th>
                                         <th className="px-4 py-3 font-semibold w-40">Category</th>
-                                        <th className="px-4 py-3 font-semibold text-center w-24">Qty</th>
+                                        <th className="px-4 py-3 font-semibold text-center w-28">Qty</th>
                                         <th className="px-4 py-3 font-semibold text-right w-32">Price</th>
                                         <th className="px-4 py-3 font-semibold text-right w-32">Total</th>
                                         <th className="px-4 py-3 w-12"></th>
@@ -1577,7 +1630,7 @@ const JobOrderDetails = () => {
                                                     <td className="px-4 py-3 text-slate-400 text-xs uppercase tracking-wider">{item.item_type}</td>
                                                     <td className="px-4 py-3">
                                                         <div className="text-white text-sm font-medium flex items-center gap-2">
-                                                            <span>{item.description}</span>
+                                                            <span>{getDisplayDescription(item.description)}</span>
                                                             {isIncluded && (
                                                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
                                                                     Included
@@ -1627,7 +1680,34 @@ const JobOrderDetails = () => {
                                                             <span className="text-slate-600 text-xs">-</span>
                                                         )}
                                                     </td>
-                                                    <td className="px-4 py-3 text-center text-slate-300 text-sm">{item.quantity}</td>
+                                                    <td className="px-4 py-3 text-center">
+                                                        {!isOrderPaid ? (
+                                                            <input
+                                                                type="number"
+                                                                min="0.01"
+                                                                step="any"
+                                                                disabled={savingQtyId === item.id}
+                                                                className="w-20 bg-slate-900 border border-slate-700 hover:border-slate-600 focus:border-blue-500 rounded-lg px-2 py-1.5 text-slate-200 text-sm text-center focus:ring-2 focus:ring-blue-500/40 outline-none transition-colors disabled:opacity-60"
+                                                                value={qtyDrafts[item.id] !== undefined ? qtyDrafts[item.id] : item.quantity}
+                                                                onChange={(e) => setQtyDrafts(prev => ({ ...prev, [item.id]: e.target.value }))}
+                                                                onBlur={(e) => saveItemQuantity(item, e.target.value)}
+                                                                onKeyDown={(e) => {
+                                                                    if (e.key === 'Enter') {
+                                                                        e.currentTarget.blur();
+                                                                    } else if (e.key === 'Escape') {
+                                                                        setQtyDrafts(prev => {
+                                                                            const next = { ...prev };
+                                                                            delete next[item.id];
+                                                                            return next;
+                                                                        });
+                                                                        e.currentTarget.blur();
+                                                                    }
+                                                                }}
+                                                            />
+                                                        ) : (
+                                                            <span className="text-slate-300 text-sm">{item.quantity}</span>
+                                                        )}
+                                                    </td>
                                                     <td className="px-4 py-3 text-right text-sm">
                                                         {isIncluded ? (
                                                             <span className="text-emerald-400 font-semibold text-xs">INCLUDED</span>
