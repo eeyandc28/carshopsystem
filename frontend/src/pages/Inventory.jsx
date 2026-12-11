@@ -64,9 +64,13 @@ const Inventory = () => {
     };
 
     const fetchServices = async () => {
+        setLoadingServices(true);
         try {
             const response = await api.get('/services');
-            setServices(response.data.data || []);
+            const list = Array.isArray(response.data?.data)
+                ? response.data.data
+                : (Array.isArray(response.data) ? response.data : []);
+            setServices(list);
         } catch (error) {
             console.error('Failed to fetch services', error);
         } finally {
@@ -198,13 +202,16 @@ const Inventory = () => {
         }
     };
 
-    // Category options for tabs
-    const distinctTypes = [
+    // Category options for tabs (always include Services if any services exist)
+    const rawTypes = [
         ...new Set([
             ...itemTypes.map((t) => t.name).filter(Boolean),
             ...items.map((i) => i.type).filter(Boolean),
         ])
     ];
+    const distinctTypes = rawTypes.some((t) => isServicesType(t)) || services.length === 0
+        ? rawTypes
+        : [...rawTypes, 'Services'];
 
     const totalBundlesCount = items.filter((i) => getItemInclusions(i).length > 0).length;
 
@@ -296,7 +303,12 @@ const Inventory = () => {
                         <button
                             key={t}
                             type="button"
-                            onClick={() => setSelectedCategory(t)}
+                            onClick={() => {
+                                setSelectedCategory(t);
+                                if (isServicesType(t)) {
+                                    fetchServices();
+                                }
+                            }}
                             className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                                 selectedCategory === t
                                     ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
