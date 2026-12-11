@@ -13,7 +13,11 @@ import {
     ChevronDownIcon,
     ChevronUpIcon,
     TagIcon,
-    ArrowTopRightOnSquareIcon
+    ArrowTopRightOnSquareIcon,
+    WrenchScrewdriverIcon,
+    CheckCircleIcon,
+    XCircleIcon,
+    XMarkIcon
 } from '@heroicons/react/24/outline';
 
 const getItemTypeBadge = (type = '') => {
@@ -32,14 +36,19 @@ const getItemTypeBadge = (type = '') => {
 const Inventory = () => {
     const navigate = useNavigate();
     const [items, setItems]               = useState([]);
+    const [services, setServices]         = useState([]);
     const [itemTypes, setItemTypes]       = useState([]);
     const [loading, setLoading]           = useState(true);
+    const [loadingServices, setLoadingServices] = useState(true);
     const [searchTerm, setSearchTerm]     = useState('');
     const [selectedCategory, setSelectedCategory] = useState('ALL');
     const [expandedInclusions, setExpandedInclusions] = useState({});
+    const [viewingInclusionsService, setViewingInclusionsService] = useState(null);
+    const [deletingServiceId, setDeletingServiceId] = useState(null);
 
     useEffect(() => {
         fetchInventory();
+        fetchServices();
         fetchItemTypes();
     }, []);
 
@@ -51,6 +60,17 @@ const Inventory = () => {
             console.error('Failed to fetch inventory', error);
         } finally {
             setLoading(false);
+        }
+    };
+
+    const fetchServices = async () => {
+        try {
+            const response = await api.get('/services');
+            setServices(response.data.data || []);
+        } catch (error) {
+            console.error('Failed to fetch services', error);
+        } finally {
+            setLoadingServices(false);
         }
     };
 
@@ -118,6 +138,55 @@ const Inventory = () => {
 
         return words.every((word) => searchTarget.includes(word));
     });
+
+    const isServicesType = (typeName = '') => {
+        const t = String(typeName || '').trim().toLowerCase();
+        return t === 'services' || t === 'service';
+    };
+
+    const isServicesTab = isServicesType(selectedCategory);
+
+    const getServiceInclusionsTotal = (service) => {
+        const incs = getItemInclusions(service);
+        return incs.reduce((sum, item) => {
+            const qty = parseFloat(item.quantity) || 0;
+            const price = parseFloat(item.unit_price) || 0;
+            return sum + qty * price;
+        }, 0);
+    };
+
+    const filteredServices = services.filter((srv) => {
+        if (!searchTerm.trim()) return true;
+        const words = searchTerm.toLowerCase().trim().split(/\s+/).filter(Boolean);
+        const incs = getItemInclusions(srv);
+        const inclusionNames = incs.map((i) => i.name).join(' ');
+        const searchTarget = [
+            srv.name,
+            srv.code,
+            srv.keyword,
+            srv.description,
+            srv.type,
+            inclusionNames,
+        ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+
+        return words.every((word) => searchTarget.includes(word));
+    });
+
+    const deleteService = async (service) => {
+        if (!window.confirm(`Are you sure you want to delete service "${service.name}"?`)) return;
+        setDeletingServiceId(service.id);
+        try {
+            await api.delete(`/services/${service.id}`);
+            setServices((prev) => prev.filter((s) => s.id !== service.id));
+        } catch {
+            alert('Failed to delete service.');
+        } finally {
+            setDeletingServiceId(null);
+        }
+    };
 
     const deleteItem = async (id, name) => {
         if (!window.confirm(`Are you sure you want to delete "${name}"?`)) return;
@@ -220,7 +289,9 @@ const Inventory = () => {
                 )}
 
                 {distinctTypes.map((t) => {
-                    const count = items.filter((i) => (i.type || '').toLowerCase() === t.toLowerCase()).length;
+                    const count = isServicesType(t)
+                        ? services.length
+                        : items.filter((i) => (i.type || '').toLowerCase() === t.toLowerCase()).length;
                     return (
                         <button
                             key={t}
@@ -255,19 +326,216 @@ const Inventory = () => {
                         <MagnifyingGlassIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-500" />
                         <input 
                             type="text"
-                            placeholder="Search parts, brands, SKU, tags or inclusions..."
+                            placeholder={isServicesTab ? 'Search services, codes, keywords or inclusions...' : 'Search parts, brands, SKU, tags or inclusions...'}
                             className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all text-sm"
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
                         />
                     </div>
-                    <div className="text-xs text-slate-400">
-                        Showing <span className="text-white font-semibold">{filteredItems.length}</span> of {items.length} items
+                    <div className="flex items-center gap-4 text-xs text-slate-400">
+                        {isServicesTab ? (
+                            <>
+                                <span>
+                                    Showing <span className="text-white font-semibold">{filteredServices.length}</span> of {services.length} services
+                                </span>
+                                <Link
+                                    to="/services"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 rounded-lg font-semibold transition-all"
+                                >
+                                    <PlusIcon className="h-3.5 w-3.5" />
+                                    <span>Manage Services</span>
+                                </Link>
+                            </>
+                        ) : (
+                            <span>
+                                Showing <span className="text-white font-semibold">{filteredItems.length}</span> of {items.length} items
+                            </span>
+                        )}
                     </div>
                 </div>
 
                 <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
+                    {isServicesTab ? (
+                        <table className="w-full text-left border-collapse">
+                            <thead>
+                                <tr className="bg-slate-800/50 border-b border-slate-800">
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                                        Service / Operation
+                                    </th>
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                                        Code
+                                    </th>
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                                        Tagged Type
+                                    </th>
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                                        Inclusions &amp; Package
+                                    </th>
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">
+                                        Labor Rate (₱)
+                                    </th>
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider text-center">
+                                        Status
+                                    </th>
+                                    <th className="px-6 py-3.5 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">
+                                        Actions
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800">
+                                {loadingServices ? (
+                                    <tr>
+                                        <td colSpan="7" className="px-6 py-12 text-center text-slate-500">
+                                            Loading services...
+                                        </td>
+                                    </tr>
+                                ) : filteredServices.length === 0 ? (
+                                    <tr>
+                                        <td colSpan="7" className="px-6 py-14 text-center text-slate-500">
+                                            <div className="flex flex-col items-center gap-3">
+                                                <WrenchScrewdriverIcon className="h-10 w-10 text-slate-700" />
+                                                <p className="text-base text-slate-400">
+                                                    {services.length === 0
+                                                        ? 'No services built yet.'
+                                                        : 'No services match your search.'}
+                                                </p>
+                                                {services.length === 0 && (
+                                                    <Link
+                                                        to="/services"
+                                                        className="mt-1 text-sm text-blue-400 hover:text-blue-300 font-medium"
+                                                    >
+                                                        + Build your first service
+                                                    </Link>
+                                                )}
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    filteredServices.map((service) => {
+                                        const incs = getItemInclusions(service);
+                                        const inclusionsCount = incs.length;
+                                        const incTotal = getServiceInclusionsTotal(service);
+                                        const totalPkg = parseFloat(service.price || 0) + incTotal;
+
+                                        return (
+                                            <tr
+                                                key={service.id}
+                                                className="hover:bg-slate-800/30 transition-colors group"
+                                            >
+                                                <td className="px-6 py-4">
+                                                    <div className="flex items-center gap-3">
+                                                        <span className="h-9 w-9 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center flex-shrink-0">
+                                                            <WrenchScrewdriverIcon className="h-4.5 w-4.5 text-blue-400" />
+                                                        </span>
+                                                        <div>
+                                                            <p className="font-semibold text-white text-sm">
+                                                                {service.name}
+                                                            </p>
+                                                            {service.keyword && (
+                                                                <p className="text-[11px] text-blue-400 font-mono mt-0.5">
+                                                                    Key: {service.keyword}
+                                                                </p>
+                                                            )}
+                                                            {service.description && (
+                                                                <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">
+                                                                    {service.description}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-4">
+                                                    {service.code ? (
+                                                        <span className="px-2 py-0.5 bg-slate-800 border border-slate-700 text-slate-300 rounded font-mono text-xs">
+                                                            {service.code}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-slate-600 text-xs">—</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-4">
+                                                    {service.type ? (
+                                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-500/10 border border-indigo-500/20 rounded-lg text-xs font-medium text-indigo-400">
+                                                            <TagIcon className="h-3 w-3" />
+                                                            {service.type}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-slate-600 text-xs">Untagged</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-4">
+                                                    {inclusionsCount > 0 ? (
+                                                        <div className="space-y-1">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setViewingInclusionsService({ ...service, inclusions: incs })}
+                                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border border-blue-500/20 transition-all cursor-pointer"
+                                                                title="Click to view inclusions list"
+                                                            >
+                                                                <CubeIcon className="h-3.5 w-3.5" />
+                                                                <span>{inclusionsCount} Inclusions</span>
+                                                                <span className="text-blue-300 font-semibold">
+                                                                    (₱{incTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                                                </span>
+                                                            </button>
+                                                            <p className="text-[11px] text-slate-400">
+                                                                Package: <strong className="text-emerald-400 font-semibold">₱{totalPkg.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                                            </p>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-xs text-slate-500 italic">Labor only</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-4 text-right">
+                                                    <span className="font-bold text-white text-sm">
+                                                        ₱{parseFloat(service.price || 0).toLocaleString(undefined, {
+                                                            minimumFractionDigits: 2,
+                                                            maximumFractionDigits: 2,
+                                                        })}
+                                                    </span>
+                                                </td>
+                                                <td className="px-6 py-4 text-center">
+                                                    {service.is_active ? (
+                                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                                                            <CheckCircleIcon className="h-3.5 w-3.5" />
+                                                            Active
+                                                        </span>
+                                                    ) : (
+                                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                                                            <XCircleIcon className="h-3.5 w-3.5" />
+                                                            Inactive
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-4 text-right">
+                                                    <div className="flex justify-end gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => navigate('/services', { state: { editServiceId: service.id } })}
+                                                            className="h-8 w-8 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-blue-400/10 flex items-center justify-center transition-all cursor-pointer"
+                                                            title="Edit Service & Inclusions"
+                                                        >
+                                                            <PencilSquareIcon className="h-4 w-4" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => deleteService(service)}
+                                                            disabled={deletingServiceId === service.id}
+                                                            className="h-8 w-8 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-400/10 flex items-center justify-center transition-all disabled:opacity-40 cursor-pointer"
+                                                            title="Delete Service"
+                                                        >
+                                                            <TrashIcon className="h-4 w-4" />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    ) : (
+                        <table className="w-full text-left border-collapse">
                         <thead>
                             <tr className="bg-slate-800/50 text-slate-400 text-xs uppercase tracking-wider">
                                 <th className="px-6 py-4 font-semibold">Part / Package Details</th>
@@ -435,8 +703,107 @@ const Inventory = () => {
                             )}
                         </tbody>
                     </table>
+                    )}
                 </div>
             </div>
+
+            {/* Service Inclusions Breakdown Modal */}
+            {viewingInclusionsService && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100">
+                        <div className="px-6 py-4 border-b border-slate-800 flex justify-between items-center bg-slate-800/40">
+                            <div>
+                                <h3 className="font-bold text-white text-base flex items-center gap-2">
+                                    <CubeIcon className="h-5 w-5 text-blue-400" />
+                                    {viewingInclusionsService.name} — Inclusions
+                                </h3>
+                                <p className="text-xs text-slate-400 mt-0.5">
+                                    Parts, tires, wheels, and charges included with this service.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setViewingInclusionsService(null)}
+                                className="text-slate-400 hover:text-white cursor-pointer"
+                            >
+                                <XMarkIcon className="h-5 w-5" />
+                            </button>
+                        </div>
+
+                        <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+                            <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
+                                {(viewingInclusionsService.inclusions || []).map((inc, idx) => {
+                                    const qty = parseFloat(inc.quantity) || 1;
+                                    const price = parseFloat(inc.unit_price) || 0;
+                                    return (
+                                        <div key={idx} className="p-3 bg-slate-950/40 flex items-center justify-between text-xs">
+                                            <div className="space-y-1">
+                                                <div className="flex items-center gap-2">
+                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${getItemTypeBadge(inc.item_type)}`}>
+                                                        {inc.item_type || 'part'}
+                                                    </span>
+                                                    <span className="font-semibold text-white text-sm">
+                                                        {inc.name}
+                                                    </span>
+                                                </div>
+                                                <p className="text-slate-400">
+                                                    Qty: <strong className="text-slate-200">{qty}</strong> &times; ₱{price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </p>
+                                            </div>
+                                            <div className="text-right">
+                                                <p className="font-bold text-emerald-400 text-sm">
+                                                    ₱{(qty * price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </p>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                            <div className="bg-slate-800/50 rounded-xl p-4 space-y-2 text-xs border border-slate-700/60">
+                                <div className="flex justify-between text-slate-300">
+                                    <span>Base Labor Rate:</span>
+                                    <span className="font-semibold">
+                                        ₱{parseFloat(viewingInclusionsService.price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                                <div className="flex justify-between text-slate-300">
+                                    <span>Inclusions Value:</span>
+                                    <span className="font-semibold text-blue-300">
+                                        ₱{getServiceInclusionsTotal(viewingInclusionsService).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                                <div className="flex justify-between text-white font-bold text-sm pt-2 border-t border-slate-700">
+                                    <span>Total Package Value:</span>
+                                    <span className="text-emerald-400">
+                                        ₱{(parseFloat(viewingInclusionsService.price || 0) + getServiceInclusionsTotal(viewingInclusionsService)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="px-6 py-3.5 border-t border-slate-800 bg-slate-800/30 flex justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const srvId = viewingInclusionsService.id;
+                                    setViewingInclusionsService(null);
+                                    navigate('/services', { state: { editServiceId: srvId } });
+                                }}
+                                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-all cursor-pointer"
+                            >
+                                Edit Service
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewingInclusionsService(null)}
+                                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+                            >
+                                Close
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

@@ -1629,13 +1629,8 @@ const JobOrderDetails = () => {
                                                 <tr className="group hover:bg-slate-800/10">
                                                     <td className="px-4 py-3 text-slate-400 text-xs uppercase tracking-wider">{item.item_type}</td>
                                                     <td className="px-4 py-3">
-                                                        <div className="text-white text-sm font-medium flex items-center gap-2">
-                                                            <span>{getDisplayDescription(item.description)}</span>
-                                                            {isIncluded && (
-                                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                                                                    Included
-                                                                </span>
-                                                            )}
+                                                        <div className="text-white text-sm font-medium">
+                                                            {getDisplayDescription(item.description)}
                                                         </div>
                                                     </td>
                                                     <td className="px-4 py-3">

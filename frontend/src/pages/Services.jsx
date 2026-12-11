@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import {
     WrenchScrewdriverIcon,
@@ -19,6 +19,8 @@ import {
 } from '@heroicons/react/24/outline';
 
 const Services = () => {
+    const location = useLocation();
+    const navigate = useNavigate();
     const [services, setServices] = useState([]);
     const [itemTypes, setItemTypes] = useState([]);
     const [inventoryItems, setInventoryItems] = useState([]);
@@ -58,6 +60,16 @@ const Services = () => {
         fetchItemTypes();
         fetchInventory();
     }, []);
+
+    useEffect(() => {
+        const targetId = location.state?.editServiceId;
+        if (!targetId || services.length === 0) return;
+        const match = services.find((s) => String(s.id) === String(targetId));
+        if (match) {
+            openEditModal(match);
+            navigate(location.pathname, { replace: true, state: {} });
+        }
+    }, [location.state, services]);
 
     useEffect(() => {
         const handleClickOutside = (e) => {
